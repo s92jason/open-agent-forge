@@ -110,7 +110,7 @@ single folder is `/pr-review`.
 | Skill | Plugin | What it does | Works on its own |
 |-------|--------|--------------|------------------|
 | **branch-diff-code-review** | forge-git-flow | Reviews the diff between the branch base and `HEAD`, splits large diffs into chunks, and scores the change out of 100. | Needs `shared/` |
-| **pr-review** | forge-git-flow | Reviews a Gitea pull request from its number or URL without touching your working branch. Groups the changes, writes a reading guide, and shows AI comments beside the diff lines on a local page, where you accept or dismiss them, add your own, and submit everything as one review. Handles follow-up rounds after new commits. | Needs `shared/` and `branch-diff-code-review/` |
+| **pr-review** | forge-git-flow | Reviews a Gitea pull request from its number or URL without touching your working branch. Groups the changes, writes a reading guide, and shows AI comments beside the diff lines on a local page, where you accept or dismiss them, add your own, and submit everything as one review; after approving you can merge from the same page. You can also ask an AI you connect yourself about a line, a file or the whole PR, and the answer stays on your page. Handles follow-up rounds after new commits, and can analyse every pull request waiting for your review ahead of time. | Needs `shared/` and `branch-diff-code-review/` |
 | **branch-wrap-up** | forge-git-flow | Finishes a feature branch in one pass: TODO scan, docstrings, code review, commit, pull request draft. | Calls four other git-flow skills |
 | **branch-diff-unit-test** | forge-git-flow | Adds unit tests for the business-logic classes changed on the branch (Android: JUnit, MockK, coroutines), aiming for 90% branch coverage or higher. | Yes |
 | **branch-diff-annotator** | forge-git-flow | Adds docstrings (KDoc, JSDoc, PEP 257) to the code changed on the branch. | Yes |
@@ -132,6 +132,9 @@ single folder is `/pr-review`.
 - **Python 3.9+**. The scripts use the standard library only
 - **git**, for the forge-git-flow skills
 - A **Gitea** instance, for `pr-review`
+- Optional, only for asking AI in `pr-review`: an API key for a supported provider
+  (Anthropic, OpenAI, Gemini and others), a local Ollama, or the `copilot`, `claude` or
+  `codex` CLI already signed in
 
 See each skill's `SKILL.md` for its own prerequisites and credential setup.
 

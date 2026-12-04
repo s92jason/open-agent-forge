@@ -105,7 +105,7 @@ plugin：skill 需要的東西它一定都會帶上。
 | Skill | Plugin | 做什麼 | 能不能單獨使用 |
 |-------|--------|--------|----------------|
 | **branch-diff-code-review** | forge-git-flow | 審查分支起點到 `HEAD` 之間的 diff，大的 diff 會自動分成幾個 chunk，並以 100 分評分。 | 需要 `shared/` |
-| **pr-review** | forge-git-flow | 給 PR 編號或網址就能 review Gitea 的 pull request，不會動到你正在工作的分支。它會把變更分組、寫出導讀，並在本機頁面上把 AI 的意見放在 diff 的那一行旁邊；你可以採用或忽略這些意見、寫自己的留言，最後一次送出成一份 review。作者補 commit 之後可以接著做下一輪。 | 需要 `shared/` 與 `branch-diff-code-review/` |
+| **pr-review** | forge-git-flow | 給 PR 編號或網址就能 review Gitea 的 pull request，不會動到你正在工作的分支。它會把變更分組、寫出導讀，並在本機頁面上把 AI 的意見放在 diff 的那一行旁邊；你可以採用或忽略這些意見、寫自己的留言，最後一次送出成一份 review，核准後還能在同一個頁面合併。也可以對某一行、某個檔案或整個 PR 問你自己連接的 AI，回答只留在你的頁面上。作者補 commit 之後可以接著做下一輪，也可以先把所有等你 review 的 PR 預先分析好。 | 需要 `shared/` 與 `branch-diff-code-review/` |
 | **branch-wrap-up** | forge-git-flow | Feature branch 收尾一次做完：TODO 掃描、補 docstring、code review、commit、PR 草稿。 | 會呼叫另外四個 git-flow skill |
 | **branch-diff-unit-test** | forge-git-flow | 為分支上改到的業務邏輯類別補 unit test（Android：JUnit、MockK、coroutines），目標 branch coverage 90% 以上。 | 可以 |
 | **branch-diff-annotator** | forge-git-flow | 為分支上改到的程式碼補 docstring（KDoc、JSDoc、PEP 257）。 | 可以 |
@@ -127,6 +127,8 @@ plugin：skill 需要的東西它一定都會帶上。
 - **Python 3.9 以上**。腳本只用標準函式庫
 - **git**：forge-git-flow 的 skill 會用到
 - 一個 **Gitea** 站台：`pr-review` 會用到
+- 選用，只有在 `pr-review` 裡問 AI 才需要：支援的供應者的 API key（Anthropic、OpenAI、
+  Gemini 等），或本機的 Ollama，或已經登入的 `copilot`、`claude`、`codex` 命令列工具
 
 各個 skill 自己的前置條件與憑證設定，請看它的 `SKILL.md`。
 

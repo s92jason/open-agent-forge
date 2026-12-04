@@ -66,5 +66,6 @@
       ],
       "description": "泛用工具包：跨領域、任何技術棧都適用的工作方法類技能。task-brief 把一句需求轉成新 session 的交接包（model / effort / mode 建議、kickoff prompt、啟動指令與 deep link）。"
     }
-  ]
+  ],
+  "description": "Skills and plugins for AI coding agents: Claude Code, Codex CLI and GitHub Copilot CLI. Written in Traditional Chinese."
 }
