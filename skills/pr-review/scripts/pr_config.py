@@ -18,9 +18,11 @@ token 本身不寫在設定檔裡，由 secret store 保存，後端依平台選
 
 設定檔可以用 ``"secret_store": "file"`` 或 ``"keychain"`` 指定後端。
 
-同一個資料夾另有 ``preferences.json``，存 review 頁面的介面偏好（主題、看過的提示）與排程預先分析的設定（範圍、新專案的預設），
-以及 ``projects.json``，記下在哪些專案資料夾用過 pr-review、各自要不要讓排程預先分析。
+同一個資料夾另有 ``preferences.json``，存 review 頁面的介面偏好（主題、看過的提示、「設定」裡送出 review 的三個選項）
+與排程預先分析的整體設定（範圍、新專案的預設、其他人的草稿要不要跑、一次總共最多幾個），
+以及 ``projects.json``，記下在哪些專案資料夾用過 pr-review、各自要不要讓排程預先分析、範圍有沒有另外設定。
 專案資料夾的路徑因機器而異，所以只存在這裡，不寫進任何 repo。
+「某個 PR 不用再預先分析」記在那個 PR 的長期狀態資料夾（:data:`PULL_PRERUN_FILE`）。
 
 token 以「Gitea 的網址」為 key 存放，所以它天生綁定主機：呼叫端只在 API 的來源與那個網址相同時才把它取出來。
 相較於環境變數，它也不會被這台機器上其他從 shell 啟動的程式讀到。
@@ -44,6 +46,17 @@ THEMES = ("auto", "light", "dark")
 HINTS = ("line-comment",)
 # 排程預先分析的範圍：mine 只跑請我 review 的與我 review 過的；all 再加上其他人開的所有 PR
 PRERUN_SCOPES = ("mine", "all")
+# 排程一次預先分析幾個 PR 的預設上限，所有專案加起來算（另一個 session 提的預設值，使用者看過沒有改）；None 代表不限
+DEFAULT_PRERUN_LIMIT = 10
+MAX_PRERUN_LIMIT = 999
+# 「這個 PR 不用再預先分析」記在那個 PR 的長期狀態資料夾裡（以「來源＋編號」區分），跟著 cleanup --purge 一起刪
+PULL_PRERUN_FILE = "prerun.json"
+_KEEP: Any = object()
+# 送出視窗預設選哪個結論：auto 依留言與 PR 的狀態決定；comment 永遠先選「只留言」（v1.5.0 以前的行為）
+DEFAULT_EVENT_RULES = ("auto", "comment")
+# 選「要求修改」而沒有整體留言時自動帶入的說明；{n} 換成會送出的行內留言數。存成空字串代表不自動帶入
+DEFAULT_REQUEST_CHANGES_TEXT = "請參考行內的 {n} 則留言修改，改好後再請我看一次。"
+MAX_REQUEST_CHANGES_TEXT = 2000
 
 
 def config_dir() -> Path:
@@ -184,33 +197,110 @@ def save_hint(hint: str) -> bool:
     return True
 
 
-def load_prerun_settings() -> Dict[str, Any]:
-    """排程預先分析的設定；沒存過或內容不認得的欄位用預設值。
+def _valid_limit(value: Any) -> bool:
+    """上限是 1 到 :data:`MAX_PRERUN_LIMIT` 的整數，或 ``None``（不限）。"""
+    return value is None or (
+        isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_PRERUN_LIMIT
+    )
 
-    - ``scope``：``"mine"``（預設）只跑請我 review 的與我 review 過的 PR；``"all"`` 再加上其他人開的所有 PR
+
+def load_prerun_settings() -> Dict[str, Any]:
+    """排程預先分析的設定；沒存過或內容不認得的欄位用預設值（舊版的設定檔沒有後兩欄，照樣讀得到）。
+
+    - ``scope``：``"mine"``（預設）只跑請我 review 的與我 review 過的 PR；``"all"`` 再加上其他人開的所有 PR。
+      專案可以自己設一個範圍蓋過它（:func:`set_project_scope`）
     - ``new_projects``：新記下的專案要不要預先分析（預設要）
+    - ``other_drafts``：範圍包含其他人開的 PR 時，其他人的草稿要不要跑（預設不跑；請我 review 的草稿照跑）
+    - ``limit``：排程一次最多預先分析幾個 PR，所有專案加起來算（預設 :data:`DEFAULT_PRERUN_LIMIT`；``None`` 是不限）
 
     幾點跑、星期幾跑不在這裡：那是排程自己的屬性，只存在排程裡，免得兩邊寫的不一樣。
     """
     raw = _load_preferences().get("prerun")
     saved = raw if isinstance(raw, dict) else {}
+    # 存成 null 才是「不限」；沒有這一欄（舊版的設定檔）或內容不認得時用預設值
+    limit = saved["limit"] if "limit" in saved and _valid_limit(saved["limit"]) else DEFAULT_PRERUN_LIMIT
     return {
         "scope": saved.get("scope") if saved.get("scope") in PRERUN_SCOPES else "mine",
         "new_projects": saved.get("new_projects") is not False,
+        "other_drafts": saved.get("other_drafts") is True,
+        "limit": limit,
     }
 
 
-def save_prerun_settings(scope: Optional[str] = None, new_projects: Optional[bool] = None) -> bool:
-    """修改排程預先分析的設定，``None`` 的欄位不動；不認得的範圍或寫不進去時回傳 ``False``。"""
+def save_prerun_settings(
+    scope: Optional[str] = None,
+    new_projects: Optional[bool] = None,
+    other_drafts: Optional[bool] = None,
+    limit: Any = _KEEP,
+) -> bool:
+    """修改排程預先分析的設定，``None`` 的欄位不動（``limit`` 不傳才是不動，傳 ``None`` 是改成不限）；
+    不認得的值或寫不進去時回傳 ``False``，也不會動到其他欄位。"""
     if scope is not None and scope not in PRERUN_SCOPES:
+        return False
+    if other_drafts is not None and not isinstance(other_drafts, bool):
+        return False
+    if limit is not _KEEP and not _valid_limit(limit):
         return False
     settings = load_prerun_settings()
     if scope is not None:
         settings["scope"] = scope
     if new_projects is not None:
         settings["new_projects"] = bool(new_projects)
+    if other_drafts is not None:
+        settings["other_drafts"] = other_drafts
+    if limit is not _KEEP:
+        settings["limit"] = limit
     preferences = _load_preferences()
     preferences["prerun"] = settings
+    try:
+        write_private(preferences_path(), json.dumps(preferences, ensure_ascii=False, indent=2) + "\n")
+    except OSError:
+        return False
+    return True
+
+
+def load_review_settings() -> Dict[str, Any]:
+    """review 頁面「設定」裡的值；沒存過或內容不認得的欄位用預設值。
+
+    - ``default_event``：送出視窗預設選哪個結論（見 :data:`DEFAULT_EVENT_RULES`，預設 ``"auto"``）
+    - ``request_changes_text``：選「要求修改」時自動帶入的整體說明（預設 :data:`DEFAULT_REQUEST_CHANGES_TEXT`，空字串代表不帶入）
+    - ``ask_merge``：核准送出之後要不要接著問合併（預設要）
+
+    和主題一樣存在這台電腦上：每個使用者習慣的寫法不同，不屬於某一個 PR。
+    """
+    raw = _load_preferences().get("review")
+    saved = raw if isinstance(raw, dict) else {}
+    text = saved.get("request_changes_text")
+    return {
+        "default_event": saved.get("default_event") if saved.get("default_event") in DEFAULT_EVENT_RULES else "auto",
+        "request_changes_text": (
+            text if isinstance(text, str) and len(text) <= MAX_REQUEST_CHANGES_TEXT else DEFAULT_REQUEST_CHANGES_TEXT
+        ),
+        "ask_merge": saved.get("ask_merge") is not False,
+    }
+
+
+def save_review_settings(
+    default_event: Optional[str] = None, request_changes_text: Optional[str] = None, ask_merge: Optional[bool] = None
+) -> bool:
+    """修改 review 頁面的設定，``None`` 的欄位不動；不認得的值、太長的文字或寫不進去時回傳 ``False``。"""
+    if default_event is not None and default_event not in DEFAULT_EVENT_RULES:
+        return False
+    if request_changes_text is not None and (
+        not isinstance(request_changes_text, str) or len(request_changes_text) > MAX_REQUEST_CHANGES_TEXT
+    ):
+        return False
+    if ask_merge is not None and not isinstance(ask_merge, bool):
+        return False
+    settings = load_review_settings()
+    if default_event is not None:
+        settings["default_event"] = default_event
+    if request_changes_text is not None:
+        settings["request_changes_text"] = request_changes_text
+    if ask_merge is not None:
+        settings["ask_merge"] = ask_merge
+    preferences = _load_preferences()
+    preferences["review"] = settings
     try:
         write_private(preferences_path(), json.dumps(preferences, ensure_ascii=False, indent=2) + "\n")
     except OSError:
@@ -227,7 +317,7 @@ def load_projects() -> List[Dict[str, Any]]:
     """用過 pr-review 的專案，照記下的先後排列；檔案不存在或格式不對時是空的。
 
     每一項有 ``id``（同一個 repo 的每個 worktree 都一樣）、``path``（最近一次使用的資料夾）、
-    ``prerun``（排程預先分析時要不要包含它）與 ``added_at``。
+    ``prerun``（排程預先分析時要不要包含它）、``scope``（這個專案自己設的範圍；``None`` 是沿用整體的設定）與 ``added_at``。
     """
     try:
         raw = json.loads(projects_path().read_text(encoding="utf-8"))
@@ -247,16 +337,27 @@ def load_projects() -> List[Dict[str, Any]]:
                 "id": project_id, "path": path,
                 # 只有明確寫成 false 才是關掉：沒有這一欄的舊資料視為開著
                 "prerun": item.get("prerun") is not False,
+                # 沒有這一欄（舊資料）或內容不認得：沿用整體的範圍
+                "scope": item.get("scope") if item.get("scope") in PRERUN_SCOPES else None,
                 "added_at": added_at if isinstance(added_at, str) else "",
             }
         )
     return projects
 
 
+def _project_record(project: Dict[str, Any]) -> Dict[str, Any]:
+    """寫回檔案的樣子：沿用整體範圍的專案不寫 ``scope`` 這一欄。"""
+    record = {key: project[key] for key in ("id", "path", "prerun", "added_at") if key in project}
+    if project.get("scope") in PRERUN_SCOPES:
+        record["scope"] = project["scope"]
+    return record
+
+
 def _save_projects(projects: List[Dict[str, Any]]) -> bool:
+    records = [_project_record(project) for project in projects]
     try:
         write_private(
-            projects_path(), json.dumps({"version": 1, "projects": projects}, ensure_ascii=False, indent=2) + "\n"
+            projects_path(), json.dumps({"version": 1, "projects": records}, ensure_ascii=False, indent=2) + "\n"
         )
     except OSError:
         return False
@@ -298,6 +399,84 @@ def set_prerun(project_id: str, enabled: bool) -> bool:
             project["prerun"] = bool(enabled)
             return _save_projects(projects)
     return False
+
+
+def project_scope(project_id: str) -> Optional[str]:
+    """這個專案自己設的範圍；沒設（沿用整體的設定）或還沒記過這個專案時回傳 ``None``。"""
+    for project in load_projects():
+        if project["id"] == project_id:
+            return project["scope"]
+    return None
+
+
+def set_project_scope(project_id: str, scope: Optional[str]) -> bool:
+    """設定這個專案自己的範圍（``"mine"``／``"all"``）；``None`` 是回到沿用整體的設定。
+
+    沒記過這個專案、不認得的範圍或寫不進去時回傳 ``False``。
+    """
+    if scope is not None and scope not in PRERUN_SCOPES:
+        return False
+    projects = load_projects()
+    for project in projects:
+        if project["id"] == project_id:
+            project["scope"] = scope
+            return _save_projects(projects)
+    return False
+
+
+def effective_scope(project_id: str) -> Dict[str, str]:
+    """排程預先分析這個專案時實際套用的範圍：``{"value": "mine"|"all", "set_by": "project"|"global"}``。
+
+    專案自己設了就用它（``set_by`` 是 ``"project"``），沒設就沿用整體的設定（``"global"``）。
+    """
+    own = project_scope(project_id) if project_id else None
+    if own:
+        return {"value": own, "set_by": "project"}
+    return {"value": load_prerun_settings()["scope"], "set_by": "global"}
+
+
+def pull_prerun_off(state_dir: Path) -> Optional[Dict[str, Any]]:
+    """這個 PR 被標成「不用再預先分析」時，回傳 ``{"at": 標的時間, "title": 當時的標題}``；沒有標時回傳 ``None``。
+
+    ``state_dir`` 是這個 PR 的長期狀態資料夾（``<data-root>/<來源的專案鍵>/pr-<N>/``），所以兩個來源的同一個編號各自獨立。
+    """
+    try:
+        raw = json.loads((state_dir / PULL_PRERUN_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or raw.get("off") is not True:
+        return None
+    return {
+        "at": raw.get("at") if isinstance(raw.get("at"), str) else "",
+        "title": raw.get("title") if isinstance(raw.get("title"), str) else "",
+    }
+
+
+def set_pull_prerun(state_dir: Path, enabled: bool, now: str = "", title: str = "") -> bool:
+    """把這個 PR 標成「不用再預先分析」（``enabled`` 為假），或恢復（為真）；寫不進去時回傳 ``False``。
+
+    只影響排程預先分析與 pending 的待分析清單：使用者指名要 review 這個 PR 時照常可以。
+    存在另一個小檔，不寫 ``state.json``：review 服務與 prepare 也會寫那個檔，分開存才不會互相蓋掉。
+    """
+    path = state_dir / PULL_PRERUN_FILE
+    if enabled:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
+        # 只為了標這個 PR 才建立的資料夾（還沒準備過的 PR）不留下來；裡面有別的檔就不是空的，rmdir 會失敗，照樣留著
+        try:
+            state_dir.rmdir()
+        except OSError:
+            pass
+        return True
+    try:
+        write_private(path, json.dumps({"off": True, "at": now, "title": title[:300]}, ensure_ascii=False, indent=2) + "\n")
+    except OSError:
+        return False
+    return True
 
 
 def host_for_origin(config: Dict[str, Any], origin: Optional[tuple]) -> Optional[str]:

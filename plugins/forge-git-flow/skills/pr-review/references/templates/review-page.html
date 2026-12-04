@@ -34,6 +34,8 @@
   --p0-solid: #c4222b; --p0-on: #ffffff;
   --round: #5b3fd6; --round-on: #ffffff; --round-bg: #efeaff; --round-text: #4326b8; --round-line: #cfc3ff;
   --ok: #0b5325; --ok-bg: #dbf3e2;
+  /* 只有你看得到的東西（問 AI 的問答）放在這一層淡底上 */
+  --private: #f3f4f7;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   --sans: system-ui, -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
   --topbar: 58px;
@@ -51,6 +53,7 @@
   --p0-solid: #ff7b7b; --p0-on: #2a0608;
   --round: #b9a8ff; --round-on: #1a1140; --round-bg: #251d47; --round-text: #cfc4ff; --round-line: #4a3d8a;
   --ok: #7be3a2; --ok-bg: #10301c;
+  --private: #1d2025;
 }
 * { box-sizing: border-box; }
 html { scroll-padding-top: calc(var(--topbar) + 12px); }
@@ -60,7 +63,8 @@ a:hover { text-decoration: underline; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button { font: inherit; font-size: 13px; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
 button:hover { background: var(--surface-3); }
-button[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+/* 選中、開著的狀態用中性的深色框與粗體；藍色只代表「可以點」 */
+button[aria-pressed="true"] { background: var(--surface-3); border-color: var(--text-2); color: var(--text); font-weight: 600; }
 code { font-family: var(--mono); font-size: max(13px, 0.9em); background: var(--surface-3); padding: 1px 5px; border-radius: 4px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 pre { font-family: var(--mono); font-size: 13px; line-height: 1.55; background: var(--surface-2); border: 1px solid var(--border); padding: 8px 10px; border-radius: 6px; margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
 [hidden] { display: none !important; }
@@ -90,16 +94,24 @@ details.menu > summary::-webkit-details-marker { display: none; }
 details.menu > summary:hover, details.menu[open] > summary { background: var(--surface-3); }
 .menu-panel { position: absolute; right: 0; top: calc(100% + 6px); min-width: 190px; z-index: 30; display: flex; flex-direction: column; gap: 2px; padding: 6px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22); }
 .menu-panel button { text-align: left; border-color: transparent; padding: 6px 10px; }
-.menu-panel button[aria-pressed="true"] { border-color: var(--accent); }
+.menu-panel button[aria-pressed] { background: transparent; border-color: transparent; font-weight: 400; }
+/* 選單裡的開關：開著的前面打勾；每一項都留同樣的縮排，字才對齊 */
+.menu-panel button { padding-left: calc(10px + 1.3em); }
+.menu-panel button[aria-pressed]::before { content: ''; display: inline-block; width: 1.3em; margin-left: -1.3em; }
+.menu-panel button[aria-pressed="true"]::before { content: '✓'; font-weight: 700; }
+.menu-panel button[aria-pressed]:hover { background: var(--surface-3); }
 .menu-panel hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
 .menu-panel .menu-note { margin: 0; padding: 2px 10px 4px; max-width: 250px; font-size: 13px; line-height: 1.5; color: var(--muted); }
+/* 選單裡的一組單選（例如這個專案的預先分析範圍）：小標題靠粗細，選中的那一個和其他切換鈕同樣的框 */
+.menu-panel .menu-label { margin: 0; padding: 4px 10px 0; max-width: 250px; font-size: 13px; font-weight: 600; color: var(--text-2); }
+.menu-panel .menu-group { display: flex; flex-direction: column; gap: 2px; }
 
 #layout { display: grid; grid-template-columns: clamp(220px, 23vw, 300px) minmax(0, 1fr); align-items: start; }
 #sidebar { position: sticky; top: var(--topbar); height: calc(100vh - var(--topbar)); overflow-y: auto; padding: 14px 10px 30px; border-right: 1px solid var(--border); font-size: 14px; line-height: 1.5; }
 #sidebar .label { font-size: 13px; font-weight: 600; color: var(--muted); padding: 12px 10px 4px; }
 #sidebar a.nav { display: flex; gap: 8px; align-items: baseline; padding: 6px 10px; border-radius: 6px; color: var(--text); }
 #sidebar a.nav:hover { background: var(--surface-3); text-decoration: none; }
-#sidebar a.nav.active { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+#sidebar a.nav.active { background: var(--surface-3); color: var(--text); font-weight: 600; }
 #sidebar a.nav.done .name { color: var(--muted); }
 #sidebar a.nav.done .num { color: var(--ok); font-weight: 700; }
 #sidebar .num { flex: 0 0 1.5em; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -158,9 +170,15 @@ ol.map .map-rel { font-size: 13px; color: var(--muted); }
 .focus-label { font-size: 13px; font-weight: 600; color: var(--muted); }
 .focus ul { margin: 2px 0 0; padding-left: 20px; }
 .focus li { margin: 2px 0; }
-.group-next { margin: 14px 0 0; text-align: right; }
+.group-next { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin: 14px 0 0; }
 .group-next a { display: inline-block; padding: 6px 14px; font-size: 14px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text); }
 .group-next a:hover { background: var(--surface-3); text-decoration: none; }
+.group-next a.minor { border-color: transparent; background: transparent; color: var(--accent); padding-left: 8px; padding-right: 8px; }
+.group-next a.minor:hover { background: var(--accent-bg); text-decoration: none; }
+/* 組標題最右邊的「整組已看」：樣子和檔案的「已看」一樣 */
+.group > h2 label.group-viewed { display: flex; align-items: center; gap: 5px; margin-left: auto; padding: 1px 8px; font-size: 13px; font-weight: 400; line-height: 1.65; color: var(--text-2); white-space: nowrap; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); cursor: pointer; user-select: none; }
+.group.all-viewed > h2 label.group-viewed { color: var(--ok); font-weight: 600; }
+.group > h2 label.group-viewed input, .file-head label input { accent-color: var(--ok); }
 
 .file { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; margin: 12px 0; overflow: clip; }
 .file-head { display: flex; align-items: center; gap: 8px; padding: 7px 12px; background: var(--surface-2); position: sticky; top: var(--topbar); z-index: 5; flex-wrap: wrap; }
@@ -174,7 +192,7 @@ ol.map .map-rel { font-size: 13px; color: var(--muted); }
 .file-head .stat.del { color: var(--del-sign); }
 .file-head .ext { font-size: 13px; }
 .file-head label { display: flex; align-items: center; gap: 5px; font-size: 13px; color: var(--text-2); padding: 1px 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); cursor: pointer; user-select: none; }
-.file.viewed .file-head label { background: var(--ok-bg); border-color: var(--ok); color: var(--ok); font-weight: 600; }
+.file.viewed .file-head label { color: var(--ok); font-weight: 600; }
 .file.viewed .file-head .path { color: var(--muted); font-weight: 400; }
 .file-guide { padding: 7px 14px; font-size: 14px; color: var(--text-2); }
 .file.open .file-guide { border-bottom: 1px solid var(--border); }
@@ -260,7 +278,7 @@ button.link.plain { color: var(--accent); }
 button.link.plain:hover { background: var(--accent-bg); }
 button.outline { height: 30px; padding: 0 12px; border: 1px solid var(--accent); border-radius: 6px; background: var(--surface); color: var(--accent); font-size: 14px; font-weight: 600; }
 button.outline:hover { background: var(--accent-bg); }
-button:disabled { opacity: 0.55; cursor: not-allowed; }
+button:disabled, select:disabled, input:disabled { opacity: 0.55; cursor: not-allowed; }
 button.primary:disabled { background: var(--surface-3); border-color: var(--border-strong); color: var(--muted); opacity: 1; }
 /* 切換檢視（例如第 2 輪的「上次 review 之後的變更／全部變更」）：選中的那一格用深色，不用藍色 */
 .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 6px; overflow: hidden; }
@@ -310,10 +328,73 @@ dialog .lead { margin: 0; color: var(--text-2); }
 .events { display: flex; flex-direction: column; gap: 8px; }
 .events label { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
 .events label:hover { background: var(--surface-2); }
-.events label.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-.events input { margin: 0; accent-color: var(--accent); }
-.events b { font-weight: 600; }
-.events span { color: var(--muted); }
+.events label.on { border-color: var(--text-2); box-shadow: inset 0 0 0 1px var(--text-2); }
+.events input { margin: 0; accent-color: var(--text); }
+.events b { flex: none; font-weight: 600; }
+.events span { padding: 6px 0; color: var(--muted); line-height: 1.5; }
+/* 不能選的結論：字變灰、說明改寫成原因，不另外加顏色 */
+.events label.disabled { cursor: not-allowed; }
+.events label.disabled:hover { background: transparent; }
+.events label.disabled b { color: var(--muted); font-weight: 400; }
+.field .draft-note { margin: 0; }
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; align-items: baseline; margin: 0; padding: 12px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.facts dt { font-size: 13px; font-weight: 600; color: var(--muted); }
+.facts dd { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; }
+.merge-box .facts { padding: 0; border: 0; }
+.dialog-head { display: flex; flex-direction: column; gap: 4px; }
+.dialog-head .note { margin: 0; font-size: 13px; color: var(--muted); }
+/* ---- 核准之後的「要合併嗎？」：和送出結果在同一個視窗。有結果之後，提問那一塊換成結果（用標題的字級寫） ---- */
+.sent-line { margin: 0; font-size: 16px; font-weight: 600; }
+.sent-line a { margin-left: 10px; font-size: 14px; font-weight: 400; }
+.sent-bar { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0; padding-bottom: 14px; border-bottom: 1px solid var(--border); font-size: 14px; color: var(--text-2); }
+.sent-bar b { font-weight: 600; color: var(--text); }
+.merge-box { display: flex; flex-direction: column; gap: 14px; }
+.merge-head { display: flex; flex-direction: column; gap: 2px; }
+.merge-head h2.good { color: var(--ok); }
+.merge-head .branches { font: 13px/1.6 var(--mono); color: var(--text-2); overflow-wrap: anywhere; }
+.merge-box .lead { margin: 0; color: var(--text-2); }
+.merge-form { display: flex; flex-direction: column; gap: 10px; }
+.merge-form .note { margin: 0; font-size: 13px; color: var(--muted); }
+.merge-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; }
+.merge-row > label { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.merge-row .flabel { font-size: 13px; }
+.merge-row input[type="checkbox"] { margin: 0; accent-color: var(--text); }
+select { max-width: 100%; height: 34px; padding: 0 8px; font: 14px/1.4 var(--sans); color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px; }
+select:focus { outline: 0; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.check-line { margin: 0; font-size: 14px; color: var(--text-2); }
+.check-line b { font-weight: 600; color: var(--text); }
+.merge-result { display: flex; flex-direction: column; gap: 4px; }
+.merge-result p { margin: 0; }
+.merge-result details { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.merge-result details > summary { cursor: pointer; }
+/* ---- 設定：左邊是分頁（送出 review／排程預先分析／問 AI），一次只看一頁。同一頁裡用小標分出範圍（所有專案／這個專案／這個 PR） ---- */
+#settings-dialog { width: min(880px, calc(100vw - 32px)); height: min(760px, calc(100vh - 48px)); }
+.settings-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 20px 24px 14px; border-bottom: 1px solid var(--border); }
+.settings-top h2 { margin: 0; font-size: 20px; font-weight: 600; }
+.settings-top span { font-size: 13px; color: var(--muted); }
+.settings-layout { display: flex; flex: 1; min-height: 0; }
+.settings-nav { flex: none; width: 168px; display: flex; flex-direction: column; gap: 2px; padding: 12px 10px; border-right: 1px solid var(--border); }
+.settings-nav button { border: 0; border-radius: 6px; padding: 7px 12px; text-align: left; font-size: 14px; background: transparent; }
+.settings-nav button:hover { background: var(--surface-2); }
+.settings-nav button[aria-selected="true"] { background: var(--surface-3); font-weight: 600; }
+.settings-pane { flex: 1; min-width: 0; overflow: auto; padding: 18px 24px 24px; }
+.settings-section { display: flex; flex-direction: column; gap: 16px; }
+.settings-section h3 { margin: 0; font-size: 16px; font-weight: 600; }
+.settings-section h4 { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); }
+.settings-group { display: flex; flex-direction: column; gap: 10px; }
+.settings-group + .settings-group { padding-top: 16px; border-top: 1px solid var(--border); }
+.settings-section p { margin: 0; }
+.settings-section .composer textarea { min-height: 72px; }
+.settings-check { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.settings-check input { margin: 5px 0 0; accent-color: var(--text); }
+.settings-check span { color: var(--muted); }
+.settings-check b { display: block; font-weight: 600; color: var(--text); }
+.settings-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 14px; }
+.saved { font-size: 13px; color: var(--ok); }
+.saved.error { color: var(--p0); }
+.store-where { font-size: 13px; color: var(--muted); }
+.store-where > summary { cursor: pointer; }
+#settings-dialog .dialog-actions { padding-top: 12px; border-top: 1px solid var(--border); }
 .send-list { margin: 0; padding: 0; list-style: none; max-height: 30vh; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
 .send-list li { display: flex; align-items: baseline; gap: 12px; padding: 7px 12px; }
 .send-list li + li { box-shadow: inset 0 1px 0 var(--surface-3); }
@@ -336,6 +417,8 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
 .legend .signs .add { background: var(--add-bg); color: var(--add-sign); }
 .legend .signs .del { background: var(--del-bg); color: var(--del-sign); }
 .legend .dash { display: inline-block; height: 20px; margin-right: 6px; border-left: 2px dashed var(--border-strong); vertical-align: middle; }
+.legend .viewed-chip { display: inline-block; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--ok); font-weight: 600; white-space: nowrap; }
+.legend .private-chip { display: inline-block; padding: 0 8px; border-radius: 4px; background: var(--private); font-weight: 600; white-space: nowrap; }
 /* ---- 第 2 輪起：最上面先回答「這次改了什麼」 ---- */
 .round-summary .lead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .round-summary .lead b { flex: 1; min-width: 200px; font-size: 16px; font-weight: 600; }
@@ -347,6 +430,83 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
 .round-summary .mine .grow { flex: 1; min-width: 200px; }
 .old-comments-open { padding: 10px 16px 12px 112px; border-bottom: 1px solid var(--surface-3); }
 .old-comments-open > .tlabel { display: block; margin: 0 0 4px; }
+/* ---- 問 AI：只有自己看得到。同一行上的問答都放在最後面的一塊淡底區（.ai-zone），和公開的討論分開；
+   每一串可以收成一行（.ai-head），收起來也留在原地，不會因為想先看別的地方就得刪掉 ---- */
+.ai-zone { display: flex; flex-direction: column; margin-top: 8px; padding: 4px 12px 6px; border-radius: 6px; background: var(--private); }
+.ai-zone-head { padding: 4px 0; font-size: 13px; font-weight: 600; color: var(--muted); }
+.ai-zone .titem { border-left: 0; padding-left: 0; }
+.ai-thread { display: flex; flex-direction: column; min-width: 0; border-top: 1px solid var(--surface-3); }
+.ai-zone > .ai-zone-head + .ai-thread, .card .ai-zone > .ai-thread:first-child { border-top: 0; }
+.ai-head { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 7px 0; font-size: 13px; color: var(--muted); }
+.ai-head b { font-weight: 600; color: var(--text); white-space: nowrap; }
+.ai-head .where { white-space: nowrap; }
+.ai-head .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; color: var(--text-2); }
+.ai-head .spacer { flex: 1; }
+.ai-head .st { white-space: nowrap; }
+.ai-body { display: flex; flex-direction: column; }
+.ai-thread.folded > .ai-body { display: none; }
+.ai-thread:not(.folded) .ai-head .what, .ai-thread:not(.folded) .ai-head .st { display: none; }
+.ai-thread.folded .ai-head .date, .ai-thread.folded .ai-head .spacer { display: none; }
+.ai-thread.folded .ai-head .where::after { content: '：'; }
+.ai-body > .titem { padding-top: 6px; padding-bottom: 6px; }
+.ai-body > .titem + .titem { box-shadow: inset 0 1px 0 var(--surface-3); }
+.ai-body > .titem.actions { padding: 4px 0 6px; box-shadow: none; }
+.titem.actions .push { margin-left: auto; }
+button.link.quiet { color: var(--muted); }
+button.link.quiet:hover { background: var(--surface-3); }
+/* 問 AI 的輸入框（點行號切到問 AI、請 AI 再確認、追問）：放在同一層淡底上 */
+.titem.new.ai { padding: 8px 12px; border-left: 0; border-radius: 6px; background: var(--private); }
+.ai-zone .titem.new.ai { padding: 8px 0 4px; border-top: 1px solid var(--surface-3); border-radius: 0; }
+.ai-where { font-size: 13px; color: var(--text-2); }
+.ai-note { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+.ai-note button.link { padding-left: 0; }
+.ai-error { margin: 2px 0 0; color: var(--p0); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ai-error + .ai-note, .ai-note + .ai-note { margin-top: 0; }
+details.ai-detail { font-size: 13px; color: var(--muted); }
+details.ai-detail > summary { cursor: pointer; }
+details.ai-detail > div { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-to { display: inline-flex; align-items: center; gap: 6px; }
+.ask-to select { height: 28px; font-size: 13px; }
+.ask-context { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; font-size: 13px; color: var(--muted); }
+.ask-context button.link { height: auto; min-height: 22px; padding: 0 4px; font-size: 13px; }
+.ask-context > div { flex-basis: 100%; }
+.ask-context ul { margin: 2px 0 0; padding-left: 20px; }
+.ask-empty { display: flex; flex-direction: column; gap: 6px; }
+.ask-empty p { margin: 0; }
+.seg.mode { align-self: flex-start; margin-bottom: 2px; }
+.seg.mode button { padding: 2px 12px; }
+/* 設定裡的「問 AI」：已連接的在上面，其他家收在「連接其他家」裡；一家一列，按「連接」或「修改」才展開表單 */
+.ai-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; }
+.ai-row { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px; }
+.ai-row + .ai-row { box-shadow: inset 0 1px 0 var(--surface-3); }
+.ai-row-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.ai-row-head b { font-weight: 600; }
+.ai-row-head .state { flex: 1; min-width: 160px; font-size: 13px; color: var(--muted); }
+details.ai-more > summary { cursor: pointer; font-size: 14px; color: var(--accent); }
+details.ai-more[open] > summary { margin-bottom: 10px; }
+details.ai-more > div { display: flex; flex-direction: column; gap: 8px; }
+.ai-form { display: flex; flex-direction: column; gap: 10px; padding: 4px 0 6px; }
+.ai-form input[type="text"], .ai-form input[type="password"] { width: 100%; height: 34px; padding: 0 10px; font: 14px/1.5 var(--sans); color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px; }
+.ai-form input:focus { outline: 0; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.ai-form .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ai-form .row input { flex: 1; min-width: 200px; }
+/* 按住 Shift 選的一段：這幾行標出來（中性的深色，不用藍色），問出去或取消就拿掉 */
+table.diff tr.in-range td.code { box-shadow: inset 3px 0 0 var(--text-2); }
+table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text); }
+.ask-range { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 13px; color: var(--text-2); }
+/* 用 @ 標記檔案：輸入框下面一行寫會一起附上哪些；打 @ 時列出檔案（路徑用等寬字），選中的那一個用中性的底色 */
+.ask-files { display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.mention-menu { display: flex; flex-direction: column; gap: 1px; max-height: 260px; overflow: auto; padding: 6px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18); }
+.mention-menu .flabel { padding: 4px 8px 2px; }
+.mention-menu button { border: 0; border-radius: 4px; padding: 3px 8px; background: transparent; text-align: left; font: 13px/1.6 var(--mono); color: var(--text); overflow-wrap: anywhere; }
+.mention-menu button:hover { background: var(--surface-2); }
+.mention-menu button.active { background: var(--surface-3); box-shadow: inset 2px 0 0 var(--text-2); font-weight: 600; }
+.mention-menu .draft-note { margin: 0; padding: 4px 8px 0; }
+/* 整個檔案的問答：放在檔案內容的最上面 */
+.file-ask { padding: 8px 16px 10px 112px; border-bottom: 1px solid var(--surface-3); }
+.file-head .ask-file { height: auto; padding: 0 4px; font-size: 13px; }
+/* 舊分頁：頂列變灰的送出鈕旁邊直接給「重新整理」 */
+#topbar button.reload { font-weight: 600; }
 
 @media (max-width: 1320px) { body.live .progress { display: none; } }
 @media (max-width: 1120px) { body.live #topbar .tools > a.pr-link { display: none; } }
@@ -367,7 +527,7 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
   .file-head { top: 0; }
   html { scroll-padding-top: 12px; }
   .legend { top: 8px; max-height: calc(100vh - 80px); }
-  table.diff tr.note-row td, .file-findings, .file-annots, .file-talk, details.old-comments, .old-comments-open, .skipped-hunks { padding-left: 14px; }
+  table.diff tr.note-row td, .file-findings, .file-annots, .file-talk, details.old-comments, .old-comments-open, .skipped-hunks, .file-ask { padding-left: 14px; }
   table.diff tr.round-head td { padding-left: 14px; }
   table.diff tr.round-head td::before { left: 0; }
 }
@@ -474,8 +634,13 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
   // 直接開啟 HTML 檔時 live 是 null，頁面維持唯讀。
   var live = data.live || null;
   var draftsByPath = {}, commentsByPath = {}, draftByFinding = {}, commentById = {};
+  // 問 AI 的每一串依顯示的位置分開：某一行（aiByPath）、那一行已經改了（aiFileLevel）、某一則意見（aiByFinding）、
+  // 整個 PR 或已經不在這一輪的（aiGeneral，放在「問 AI」區塊）
+  // aiWholeFile：問整個檔案的（放在那個檔案的最上面）
+  var aiByPath = {}, aiFileLevel = {}, aiByFinding = {}, aiGeneral = [], aiById = {}, aiWholeFile = {};
   function indexLive() {
     draftsByPath = {}; commentsByPath = {}; draftByFinding = {}; commentById = {};
+    aiByPath = {}; aiFileLevel = {}; aiByFinding = {}; aiGeneral = []; aiById = {}; aiWholeFile = {};
     if (!live) return;
     live.drafts.forEach(function (draft) {
       if (draft.finding) draftByFinding[draft.finding] = draft;
@@ -484,6 +649,15 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
     live.comments.forEach(function (comment) {
       (commentsByPath[comment.path] = commentsByPath[comment.path] || []).push(comment);
       commentById[comment.id] = comment;
+    });
+    (live.ai_threads || []).forEach(function (thread) {
+      var target = thread.target || {};
+      aiById[thread.id] = thread;
+      if (thread.anchor === 'line') (aiByPath[target.path] = aiByPath[target.path] || []).push(thread);
+      else if (thread.anchor === 'file') (aiFileLevel[target.path] = aiFileLevel[target.path] || []).push(thread);
+      else if (thread.anchor === 'finding') (aiByFinding[target.id] = aiByFinding[target.id] || []).push(thread);
+      else if (thread.anchor === 'whole') (aiWholeFile[target.path] = aiWholeFile[target.path] || []).push(thread);
+      else aiGeneral.push(thread);
     });
   }
   indexLive();
@@ -495,8 +669,398 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
       headers: { 'Content-Type': 'application/json', 'X-Forge-Request': '1' },
       body: JSON.stringify(payload || {})
     }).then(function (response) { return response.json(); }).catch(function () {
-      return { ok: false, message: '連不上本機的 review 服務。請回到對話，重新開啟這個 PR 的 review 頁面。' };
+      return { ok: false, unreachable: true, message: '連不上本機的 review 服務。請回到對話，重新開啟這個 PR 的 review 頁面。' };
     });
+  }
+  // 讀即時狀態（不改任何東西）。等太久就放棄，改用頁面上已經有的資料。
+  // fresh：要服務不用它 60 秒的快取、重新向 Gitea 讀
+  function readLive(timeoutMs, fresh) {
+    var request = fetch('/api/live' + (fresh ? '?fresh=1' : ''), { credentials: 'same-origin', headers: { 'X-Forge-Request': '1' } })
+      .then(function (response) { return response.json(); }).catch(function () { return { ok: false }; });
+    var timer = new Promise(function (resolve) { setTimeout(function () { resolve({ ok: false }); }, timeoutMs); });
+    return Promise.race([request, timer]);
+  }
+  // 「設定」裡的值（存在這台電腦上）；直接開啟的 HTML 檔沒有服務，用不到。
+  var settings = data.settings || { default_event: 'auto', request_changes_text: '', ask_merge: true };
+  // 問 AI：這個專案選了哪一家、連接了哪幾家。服務是舊版（沒有這一欄）或直接開啟 HTML 檔時，不顯示問 AI 的入口
+  var aiState = data.ai || null;
+  var aiOn = !!(live && aiState);
+  var aiWatchers = [];
+  // 每個「會送到」的選單與問 AI 的輸入框都登記一個 watch：設定改了就重畫。watch 回傳 false 代表它的節點已經不在頁面上
+  function setAiState(next) {
+    // 沒變就不通知：通知會重畫每個提問框，正在打字的那一個會失去焦點
+    if (!next || JSON.stringify(next) === JSON.stringify(aiState)) return;
+    aiState = next;
+    var current = aiWatchers;
+    aiWatchers = [];  // 重畫時新登記的 watch 先放這裡，最後接上
+    aiWatchers = current.filter(function (watch) { return watch(); }).concat(aiWatchers);
+  }
+  var settingsDefaults = data.settings_defaults || { request_changes_text: '' };
+
+  /* page-logic:start —— 決定頁面行為的規則，寫成不碰畫面的函式。tests/test_pr_review.py 把這一段拿出來用 node 直接驗證。 */
+  var PageLogic = (function () {
+    // 送出視窗預設選哪個結論、哪些結論不能選（附原因）。
+    // pr.own：true 自己的 PR、false 別人的、null 不知道（讀不到登入的帳號或作者）；pr.state：open／closed／merged；
+    // pr.closedBlocked：這台 Gitea 收不收對已關閉的 PR 表態（1.22 起不收）。count：會送出的留言數（行內的加上整體的，回覆也算）。
+    function verdictRules(pr, defaultEvent, count) {
+      var blocked = {};
+      if (pr.own === true) {
+        // Gitea 1.19 到最新版都不接受對自己的 PR 核准或要求修改
+        blocked.APPROVED = '這是你開的 PR，Gitea 不接受自己核准';
+        blocked.REQUEST_CHANGES = '這是你開的 PR，Gitea 不接受自己要求修改';
+      } else if (pr.state !== 'open' && pr.closedBlocked === true) {
+        var what = pr.state === 'merged' ? '這個 PR 已經合併' : '這個 PR 已經關閉';
+        blocked.APPROVED = what + '，Gitea 不接受核准';
+        blocked.REQUEST_CHANGES = what + '，Gitea 不接受要求修改';
+      }
+      // 只有確定不是自己的 PR、而且 PR 還開著，才依留言先選「要求修改」或「核准」；不知道是不是自己的就先選「只留言」
+      var pick = 'COMMENT';
+      if (defaultEvent !== 'comment' && pr.own === false && pr.state === 'open') pick = count ? 'REQUEST_CHANGES' : 'APPROVED';
+      return { pick: pick, blocked: blocked };
+    }
+    // 「要求修改」的預設說明。s：{ event, needsSummary, value, inlineCount, template, autoText }；
+    // 回傳框裡的新內容與目前自動帶入的文字（null 代表框裡不是自動帶入的）。
+    // 選到「要求修改」、需要說明、框是空的、有行內留言、預設文字不是空白 → 帶入；沒改過就換結論 → 清掉；改過就保留。
+    function defaultSummary(s) {
+      var template = s.template || '';
+      if (s.event === 'REQUEST_CHANGES') {
+        if (s.needsSummary && !s.value.trim() && s.inlineCount > 0 && template.trim()) {
+          var text = template.split('{n}').join(String(s.inlineCount));
+          return { value: text, autoText: text };
+        }
+        return { value: s.value, autoText: s.autoText };
+      }
+      if (s.autoText !== null) return { value: s.value === s.autoText ? '' : s.value, autoText: null };
+      return { value: s.value, autoText: null };
+    }
+    // 整組已看只管畫面上顯示的檔案。files：[{ path, shown, viewed }]
+    function groupViewed(files) {
+      var shown = files.filter(function (file) { return file.shown; });
+      return { all: shown.length > 0 && shown.every(function (file) { return file.viewed; }), empty: !shown.length };
+    }
+    function filesToMark(files, on) {
+      return files.filter(function (file) { return file.shown && file.viewed !== on; }).map(function (file) { return file.path; });
+    }
+    // 快捷鍵：在輸入框裡、或按著 ⌘／Ctrl／Alt 時不處理
+    function keyAction(ev) {
+      if (ev.metaKey || ev.ctrlKey || ev.altKey) return null;
+      if (ev.tag === 'INPUT' || ev.tag === 'TEXTAREA' || ev.tag === 'SELECT') return null;
+      if (ev.key === 'V' && ev.shiftKey) return 'toggle-group';
+      return { j: 'next-file', k: 'prev-file', n: 'next-finding', p: 'prev-finding', v: 'toggle-file' }[ev.key] || null;
+    }
+    // 「已看」要送給服務的內容：一個檔案用舊格式 { path, signature }（頁面範本換新了、服務還是舊的時也收）；
+    // 多個檔案一次送 { files }，被拒絕（舊的服務只認單一檔案）時退回 fallback，一個一個送
+    function viewedRequests(files, on) {
+      var each = files.map(function (file) { return { path: file.path, signature: on ? file.signature : null }; });
+      if (each.length === 1) return { first: each[0], fallback: [] };
+      return { first: { files: each }, fallback: each };
+    }
+    // 這一頁顯示的那一輪和服務目前這一輪不同（分頁開著的期間又跑了 prepare）：舊分頁不能送出、不能合併
+    function isStale(shown, current) {
+      if (!current) return false;
+      return current.number !== shown.number || (current.head_sha || '') !== (shown.head_sha || '');
+    }
+
+    // ---- 問 AI ----
+    // 提問的回應是一行一個 JSON。text 是目前收到的字（可能停在一行的中間）；last 為 true 時最後一段也算完整的一行。
+    // 回傳 { events, rest }：rest 是還沒收完的那一行。看不懂的行略過。
+    function splitLines(text, last) {
+      var parts = String(text || '').split('\n');
+      var rest = last ? '' : parts.pop();
+      var events = [];
+      parts.forEach(function (part) {
+        if (!part.trim()) return;
+        try { var event = JSON.parse(part); if (event && typeof event === 'object') events.push(event); } catch (err) { /* 略過 */ }
+      });
+      return { events: events, rest: rest };
+    }
+    var MISSING_WORD = { connect: '連接', base_url: '網址', model: '模型', token: 'token', install: '安裝' };
+    // 現在能不能送出。ai：{ project, selected, providers: [{ id, name, configured, ready, missing }] }
+    // 沒有選過就不能送，也不自己挑一個（公司專案的程式不能因為另外連了個人的供應商就被送過去）
+    function askReady(ai) {
+      if (!ai || !ai.project) return { state: 'project', message: '認不出這個專案，沒辦法問 AI。' };
+      if (ai.problem) return { state: 'problem', message: ai.problem + '請打開「設定」看一下「問 AI」那一區。' };
+      var connected = (ai.providers || []).filter(function (p) { return p.configured; });
+      if (!connected.length) return { state: 'none', message: '還沒有連接任何一家 AI。到「設定」連接一家之後，就能在這裡問。' };
+      var chosen = (ai.providers || []).filter(function (p) { return p.id === ai.selected; })[0];
+      if (!chosen) return { state: 'choose', message: '這個專案第一次問 AI：先在「會送到」選一家，之後會記住。' };
+      if (!chosen.ready) {
+        var missing = (chosen.missing || []).map(function (key) { return MISSING_WORD[key] || key; });
+        return { state: 'missing', message: '「' + chosen.name + '」還缺' + missing.join('、') + '，到「設定」補上。' };
+      }
+      return { state: 'ready', message: '' };
+    }
+    function number(n) { return Number(n || 0).toLocaleString('en-US'); }
+    // 「會附上什麼」的一行摘要。manifest 是服務給的清單；history：追問時 { turns, tokens }；
+    // rounds：追問時 { thread: 那一串是第幾輪問的, current: 現在是第幾輪 }——追問沿用第一次的附件，輪次不同要寫出來
+    function contextLine(manifest, history, rounds) {
+      if (!manifest) return '';
+      var included = (manifest.sections || []).filter(function (s) { return s.status !== 'omitted'; }).length;
+      var parts = ['附上 ' + included + ' 段，約 ' + number(manifest.total_tokens) + ' token'];
+      if ((manifest.omitted || []).length) parts.push('超過上限省略了 ' + manifest.omitted.length + ' 段');
+      var shortened = (manifest.sections || []).filter(function (s) { return s.status === 'shortened'; }).length;
+      if (shortened) parts.push(shortened + ' 段只附一部分');
+      if (manifest.redactions) parts.push('遮掉 ' + manifest.redactions + ' 處像憑證的內容');
+      if (history && history.turns) parts.push('另外帶上先前 ' + history.turns + ' 輪問答（約 ' + number(history.tokens) + ' token）');
+      if (rounds && rounds.thread != null && rounds.current != null && rounds.thread !== rounds.current) {
+        parts.push('附上的是第 ' + rounds.thread + ' 輪準備時的內容（現在是第 ' + rounds.current + ' 輪）');
+      }
+      return parts.join('；');
+    }
+    // 轉成留言要帶入的回答：最後一個回答完的；都沒有回答完時，才用最後一個有字的（停止或中斷前收到的部分）
+    function lastAnswer(thread) {
+      var turns = (thread && thread.turns) || [];
+      for (var i = turns.length - 1; i >= 0; i -= 1) if (turns[i].status === 'done' && (turns[i].answer || '').trim()) return turns[i].answer.trim();
+      for (var j = turns.length - 1; j >= 0; j -= 1) if ((turns[j].answer || '').trim()) return turns[j].answer.trim();
+      return '';
+    }
+    // 回答轉成留言時放在哪裡：問的那一行還在 diff 裡就是那一行；AI 意見就照採用意見的做法掛在它那一行；
+    // 其他（整個 PR、那一行已經改了、檔案或意見已經不在了）放進整體留言，有檔案時前面帶檔名。
+    // finding：意見問的那一則在頁面上的資料（找不到時 null）；present(side, line)：那一行在不在目前的 diff 裡
+    function commentPlace(thread, finding, present) {
+      var target = thread.target || {};
+      // 問的是一段時，問答顯示在最後一行，留言也掛在那裡（Gitea 的行內留言只能掛在一行）
+      var at = target.end_line && present(target.side, target.end_line) ? target.end_line : target.line;
+      if (thread.anchor === 'line' && present(target.side, at)) {
+        return { kind: 'line', path: target.path, side: target.side, line: at };
+      }
+      if (thread.anchor === 'finding' && finding && finding.anchor === 'line') {
+        var line = finding.end_line && present(finding.side, finding.end_line) ? finding.end_line : finding.line;
+        if (present(finding.side, line)) return { kind: 'line', path: finding.path, side: finding.side === 'old' ? 'old' : 'new', line: line };
+      }
+      var path = target.kind === 'lines' ? target.path : (finding && finding.path) || target.path || '';
+      return { kind: 'overall', path: path || '' };
+    }
+    // 錯誤之後要做什麼：要到設定改的（換 token、選一家、換模型…）給「打開設定」；舊分頁給「重新整理」
+    function nextStep(error) {
+      if (!error) return null;
+      if (error.stale || error.cause === 'stale') return 'reload';
+      return error.settings ? 'settings' : null;
+    }
+    // 設定裡每一家的狀態（一行字）
+    function providerState(row) {
+      var cli = row.transport === 'cli';
+      var installed = cli ? (row.installed ? '已安裝' + (row.version ? ' ' + row.version : '') : '這台電腦沒有安裝') : '';
+      if (!row.configured) return '還沒連接' + (cli ? '（' + installed + '）' : '');
+      if (cli && (row.missing || []).indexOf('install') >= 0) return '已連接，但這台電腦沒有安裝';
+      var missing = (row.missing || []).map(function (key) { return MISSING_WORD[key] || key; });
+      if (missing.length) return '已連接，還缺' + missing.join('、');
+      var text = '已連接' + (row.model ? '，模型 ' + row.model : '');
+      if (cli) text += '（' + installed + '）';
+      return text + (row.selected ? '。這個專案正在用' : '');
+    }
+    // 一個回答的狀態說明：回答中、停止、出錯、被截斷
+    function turnNote(turn) {
+      if (turn.status === 'running') return turn.answer ? '回答中…' : '等待回答…';
+      if (turn.status === 'cancelled') return turn.answer ? '已經停止，下面是停止前收到的部分。' : '已經停止。';
+      if (turn.status === 'error') return turn.answer ? '沒有回答完，下面是中斷前收到的部分。' : '';
+      if (turn.stop_reason && turn.stop_reason !== 'end_turn') return turn.stop_label || '';
+      return '';
+    }
+    // 送出視窗：結論為什麼先選這一個（一行字，寫在選項下面）。參數同 verdictRules，pick 是它選的
+    function verdictNote(pr, defaultEvent, count, pick) {
+      if (pick === 'REQUEST_CHANGES') return '有 ' + count + ' 則會送出的留言，所以先選「要求修改」。';
+      if (pick === 'APPROVED') return '沒有會送出的留言，所以先選「核准」。';
+      if (pr.own === true) return '這是你開的 PR，所以先選「只留言」。';
+      if (pr.state === 'merged') return '這個 PR 已經合併，所以先選「只留言」。';
+      if (pr.state !== 'open') return '這個 PR 已經關閉，所以先選「只留言」。';
+      if (defaultEvent === 'comment') return '設定裡選了「一律先選只留言」。';
+      return '讀不到你登入的帳號，所以先選「只留言」。';
+    }
+    // 一串問答收成一行時，寫在後面的狀態（看最後一輪）
+    function threadStatus(thread) {
+      var turns = (thread && thread.turns) || [];
+      var last = turns[turns.length - 1] || {};
+      var word = last.status === 'running' ? '回答中…' : last.status === 'cancelled' ? '已停止'
+        : last.status === 'error' ? '沒有完成' : '已回答';
+      return turns.length > 1 ? word + ' · ' + turns.length + ' 輪' : word;
+    }
+    // 這一串問的是哪裡：收成一行時也看得出來是問這一行、問某則意見還是問整個 PR
+    function threadScope(thread) {
+      var target = (thread && thread.target) || {};
+      if (thread.anchor === 'gone') return thread.label || '這個 PR 的一部分';
+      if (target.kind === 'finding') return '關於 ' + target.id;
+      if (target.kind === 'pr') return '整個 PR';
+      if (target.kind === 'file') return '整個檔案';
+      if (target.kind === 'lines') {
+        var span = target.end_line && target.end_line !== target.line ? target.line + '–' + target.end_line : String(target.line);
+        return '第 ' + span + ' 行' + (thread.anchor === 'file' ? '（已經改了）' : '');
+      }
+      return '';
+    }
+    // 按住 Shift 點第二個行號選一段：要在同一邊（都是新版的行，或都是刪掉的行），最多 max 行。
+    // anchor、clicked：{ side, line }；回傳 { side, line, end_line } 或 { error }
+    function lineRange(anchor, clicked, max) {
+      if (!anchor || anchor.side !== clicked.side) return { error: '一段要在同一邊：都是新版的行，或都是刪掉的行。' };
+      var start = Math.min(anchor.line, clicked.line), end = Math.max(anchor.line, clicked.line);
+      if (end - start >= max) return { error: '一次最多問 ' + max + ' 行。' };
+      return { side: anchor.side, line: start, end_line: end };
+    }
+    // @ 前面是英數字或 . _ % + -（例如信箱 amy@example.com）時不算標記；中文寫作沒有空白，所以中文字後面的 @ 照樣算
+    var MENTION_BEFORE = /[A-Za-z0-9._%+\-]/;
+    // 問 AI 的輸入框打 @：游標前面的 @ 加上還沒打完的檔名（檔名的部分遇到空白或中文標點就結束）。回傳 { start, query } 或 null。
+    // 中文輸入法打出的全形「＠」也算
+    function mentionAt(text, caret) {
+      var before = String(text || '').slice(0, caret);
+      var match = /[@＠]([^\s@＠，。、；：！？（）「」,;!?()]*)$/.exec(before);
+      if (!match) return null;
+      var start = before.length - match[0].length;
+      if (start > 0 && MENTION_BEFORE.test(before.charAt(start - 1))) return null;
+      return { start: start, query: match[1] };
+    }
+    // rest 的開頭是 path 時，path 到這裡是不是完整的：後面要是結尾、空白、標點或中文（「a.kt，」「a.kt還有」算，「a.ktx」「a.kt.bak」不算）
+    function pathEndsAt(rest, path) {
+      var after = rest.charAt(path.length);
+      return !after || !/[A-Za-z0-9_\-\/]/.test(after) && !(after === '.' && /[A-Za-z0-9_]/.test(rest.charAt(path.length + 1)));
+    }
+    // 認得的寫法，最長的排前面。known 的值是 true（寫的就是路徑）或字串（只寫檔名、專案裡只有一個時認成的完整路徑）
+    function knownKeys(known) {
+      return Object.keys(known || {}).filter(function (key) { return known[key]; })
+        .sort(function (a, b) { return b.length - a.length; });
+    }
+    function isMentionSign(text, i) {
+      return (text.charAt(i) === '@' || text.charAt(i) === '＠') && !(i > 0 && MENTION_BEFORE.test(text.charAt(i - 1)));
+    }
+    // 問題裡標記的 @路徑：@ 後面接的是認得的路徑（known：這個 PR 改的檔案、搜尋時出現過的專案檔案，或認得的檔名）才算，取最長的那一個。
+    // 回傳完整路徑，照出現的順序、不重複；認不得的 @ 當成一般的字
+    function mentionedPaths(text, known) {
+      text = String(text || '');
+      var keys = knownKeys(known);
+      var out = [];
+      for (var i = 0; i < text.length; i += 1) {
+        if (!isMentionSign(text, i)) continue;
+        var rest = text.slice(i + 1);
+        var hit = keys.filter(function (key) { return rest.indexOf(key) === 0 && pathEndsAt(rest, key); })[0];
+        var path = hit && (typeof known[hit] === 'string' ? known[hit] : hit);
+        if (path && out.indexOf(path) < 0) out.push(path);
+      }
+      return out;
+    }
+    // 問題裡像檔案、卻沒有對到認得的路徑的 @（有 . 或 /，例如 @CouponViewModel.kt、@ui/Checkout.kt）：回傳 [{ start, token }]。
+    // 只有字母的 @Module、@Test 是 Kotlin／Java 的標註，不當成檔案。句尾的句點不算在檔名裡
+    function unknownMentions(text, known) {
+      text = String(text || '');
+      var keys = knownKeys(known);
+      var out = [];
+      for (var i = 0; i < text.length; i += 1) {
+        if (!isMentionSign(text, i)) continue;
+        var rest = text.slice(i + 1);
+        if (keys.some(function (key) { return rest.indexOf(key) === 0 && pathEndsAt(rest, key); })) continue;
+        var token = (/^[A-Za-z0-9._\-\/]+/.exec(rest) || [''])[0].replace(/\.+$/, '');
+        if (/[.\/]/.test(token) && !out.some(function (item) { return item.token === token; })) out.push({ start: i, token: token });
+      }
+      return out;
+    }
+    // 打 @ 的選單開著、游標前面打的字（query）已經是一個認得的路徑時：'past'＝路徑後面又接了字（「@a.kt還有」），已經標好了，不開選單；
+    // 'exact'＝剛好停在路徑結尾，只列更長的檔名（例如 build.gradle 之後的 build.gradle.kts），而且不預先選；'' ＝還在找
+    function mentionDone(query, known) {
+      query = String(query || '');
+      var hit = knownKeys(known).filter(function (key) { return query.indexOf(key) === 0 && pathEndsAt(query, key); })[0];
+      return !hit ? '' : query.length > hit.length ? 'past' : 'exact';
+    }
+    // 選單的第一個要不要預先選好（選好了 Enter 才會標記，沒選好時 Enter 是換行）：沒打字、打的字有 . 或 /、
+    // 或檔名的開頭就是打的字，才算確定是要找檔案。「@Module」只對到 di/DataModule.kt 時不預先選，按 Enter 照樣換行
+    function strongMention(path, query) {
+      query = String(query || '').toLowerCase();
+      if (!query || /[.\/]/.test(query)) return true;
+      return String(path || '').toLowerCase().split('/').pop().indexOf(query) === 0;
+    }
+    // 只寫檔名或路徑的 @（還不認得）：從這個 PR 改的檔案與搜尋結果裡找。寫的就是完整路徑，或只有一個檔案叫這個名字，才認得
+    function resolveMention(token, candidates) {
+      var list = [];
+      (candidates || []).forEach(function (path) { if (list.indexOf(path) < 0) list.push(path); });
+      if (list.indexOf(token) >= 0) return { state: 'one', path: token };
+      var named = list.filter(function (path) { return path.slice(-token.length - 1) === '/' + token; });
+      if (named.length === 1) return { state: 'one', path: named[0] };
+      return { state: named.length ? 'many' : 'none', count: named.length };
+    }
+    // 問題裡標記的檔案分成：提問的檔案本身（本來就會附上）、先前已附上的、這次會附上的、超過上限不會附上的（照在問題裡的順序）
+    function splitMentions(found, targetPath, attached, max) {
+      attached = attached || [];
+      var out = { self: [], again: [], files: [], dropped: [] };
+      var room = Math.max(max - attached.length, 0);
+      (found || []).forEach(function (path) {
+        if (path === targetPath) out.self.push(path);
+        else if (attached.indexOf(path) >= 0) out.again.push(path);
+        else if (out.files.length < room) out.files.push(path);
+        else out.dropped.push(path);
+      });
+      return out;
+    }
+    // 選了一個檔案時要換掉的範圍：從 @ 到游標後面還連著的檔名字元為止（游標在檔名中間時，後半截一起換掉，不留殘字）
+    function mentionEnd(text, caret) {
+      var tail = /^[A-Za-z0-9._\-\/]*/.exec(String(text || '').slice(caret))[0];
+      return caret + tail.length;
+    }
+    // 一串問答要不要展開：使用者按過「收起／展開」的照他的；沒按過的，這一頁剛問的與正在回答的展開，其他的收成一行
+    function threadOpen(saved, fresh, running) {
+      if (saved === true || saved === false) return saved;
+      return !!(fresh || running);
+    }
+    return { verdictRules: verdictRules, defaultSummary: defaultSummary, groupViewed: groupViewed,
+      filesToMark: filesToMark, keyAction: keyAction, viewedRequests: viewedRequests, isStale: isStale,
+      splitLines: splitLines, askReady: askReady, contextLine: contextLine, lastAnswer: lastAnswer,
+      commentPlace: commentPlace, nextStep: nextStep, providerState: providerState, turnNote: turnNote,
+      verdictNote: verdictNote, threadStatus: threadStatus, threadScope: threadScope, threadOpen: threadOpen,
+      lineRange: lineRange, mentionAt: mentionAt, mentionedPaths: mentionedPaths, unknownMentions: unknownMentions,
+      mentionDone: mentionDone, strongMention: strongMention, resolveMention: resolveMention, splitMentions: splitMentions,
+      mentionEnd: mentionEnd };
+  })();
+  /* page-logic:end */
+
+  // 這一頁顯示的是哪一輪：送出、合併與新的行內留言都帶著它，服務發現不是目前這一輪就不收
+  var shownRound = { number: data.round.number, head_sha: data.round.head_sha || '' };
+  function withRound(payload) {
+    payload.round = shownRound.number;
+    payload.head = shownRound.head_sha;
+    return payload;
+  }
+  function pageIsStale() { return !!live && PageLogic.isStale(shownRound, live.round); }
+  // 問 AI 的流程：逐行讀服務送來的事件（回答邊產生邊送）。回傳一個函式，呼叫它就放棄讀取（服務發現連線斷了會停止那次提問）。
+  // onEvent 依序收到 accepted、start、text…、done 或 error、saved，最後一定有一個 { type: 'end' }。
+  function streamAsk(payload, onEvent) {
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    var aborted = false, ended = false;
+    function finish(event) {
+      if (ended) return;
+      if (event) onEvent(event);
+      ended = true;
+      onEvent({ type: 'end' });
+    }
+    fetch('/api/ai/ask', {
+      method: 'POST', credentials: 'same-origin', signal: controller ? controller.signal : undefined,
+      headers: { 'Content-Type': 'application/json', 'X-Forge-Request': '1' }, body: JSON.stringify(payload)
+    }).then(function (response) {
+      if ((response.headers.get('Content-Type') || '').indexOf('application/x-ndjson') !== 0) {
+        return response.json().catch(function () { return {}; }).then(function (res) {
+          finish({ type: 'error', cause: 'server', message: res.message || '沒有完成，請再試一次。' });
+        });
+      }
+      var buffer = '';
+      function take(chunk, last) {
+        var parsed = PageLogic.splitLines(buffer + chunk, last);
+        buffer = parsed.rest;
+        parsed.events.forEach(onEvent);
+      }
+      if (!response.body || !response.body.getReader || typeof TextDecoder !== 'function') {
+        return response.text().then(function (text) { take(text, true); finish(); });
+      }
+      var reader = response.body.getReader();
+      var decoder = new TextDecoder();
+      function pump() {
+        return reader.read().then(function (step) {
+          if (step.done) { take(decoder.decode(), true); finish(); return null; }
+          take(decoder.decode(step.value, { stream: true }), false);
+          return pump();
+        });
+      }
+      return pump();
+    }).catch(function () {
+      finish(aborted
+        ? { type: 'error', cause: 'cancelled', message: '已經取消這次提問。' }
+        : { type: 'error', cause: 'unreachable', message: '和本機 review 服務的連線中斷了。請重新整理頁面看看回答有沒有存下來。' });
+    });
+    return function () { aborted = true; if (controller) controller.abort(); };
   }
   function decisionFor(finding) {
     var decision = live && live.decisions[finding.id];
@@ -519,9 +1083,20 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
     viewedMap = live.viewed;
   }
   function isViewed(file) { return viewedMap[file.path] === file.signature; }
-  function setViewed(file, on) {
-    if (on) viewedMap[file.path] = file.signature; else delete viewedMap[file.path];
-    if (live) { api('/api/viewed', { path: file.path, signature: on ? file.signature : null }); return; }
+  function setViewed(file, on) { setViewedMany([file], on); }
+  // 「整組已看」就是把一組檔案的簽章一次寫進去，沒有另外的「組」狀態；服務一次收多個檔案，靜態頁存在瀏覽器裡。
+  // 單一檔案照舊送 { path, signature }：頁面範本換新了、服務還是舊的（閒置 12 小時內還活著）時也存得進去。
+  // 一次送多個檔案被拒絕（舊的服務只認單一檔案）時，退回一個一個送。
+  function setViewedMany(files, on) {
+    if (!files.length) return;
+    files.forEach(function (file) { if (on) viewedMap[file.path] = file.signature; else delete viewedMap[file.path]; });
+    if (live) {
+      var requests = PageLogic.viewedRequests(files, on);
+      api('/api/viewed', requests.first).then(function (res) {
+        if ((!res || !res.ok) && requests.fallback.length) requests.fallback.forEach(function (payload) { api('/api/viewed', payload); });
+      });
+      return;
+    }
     try { localStorage.setItem(STORE_KEY, JSON.stringify(viewedMap)); } catch (err) { /* 無法儲存時只影響本次瀏覽 */ }
   }
 
@@ -623,7 +1198,26 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
     return year + Number(match[2]) + ' 月 ' + Number(match[3]) + ' 日';
   }
 
+  // 一則 AI 意見。問過它的問答不接在後面（會把公開的討論切成兩段），放在同一個討論串最後面的淡底區（findingThreads）
   function findingCard(finding) {
+    var card = findingItem(finding);
+    if (aiOn && aiOpen['finding:' + finding.id]) {
+      Promise.resolve().then(function () { if (card.isConnected) askAboutFinding(finding, card, true); });
+    }
+    return card;
+  }
+  function findingThreads(list) {
+    if (!aiOn) return [];
+    var out = [];
+    list.forEach(function (finding) { out = out.concat(aiByFinding[finding.id] || []); });
+    return out;
+  }
+  // 一組意見加上問過它們的問答（問答在最後面的淡底區）
+  function findingsWithAi(list) {
+    var threads = findingThreads(list);
+    return list.map(findingCard).concat(threads.length ? [aiZoneNode(threads)] : []);
+  }
+  function findingItem(finding) {
     var where = finding.anchor === 'line' ? lineLabel(finding)
       : finding.anchor === 'file' ? (finding.line != null ? lineLabel(finding) + '（不在 diff 內）' : '整個檔案')
       : (finding.claimed_path ? finding.claimed_path : '整體');
@@ -636,7 +1230,7 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
         dotted(['已忽略', fid]),
         h('span', { class: 'what' }, richText(label)),
         h('button', { class: 'link', text: '復原', on: { click: function (ev) {
-          api('/api/decision', { id: finding.id, status: 'open' }).then(function (res) { applyResult(res, ev.target); });
+          api('/api/decision', withRound({ id: finding.id, status: 'open' })).then(function (res) { applyResult(res, ev.target); });
         } } })
       ]);
     }
@@ -652,8 +1246,9 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
     }
     var actions = live ? [
       h('button', { class: 'link strong', text: '採用成留言', on: { click: function (ev) { adoptFinding(finding, ev.target); } } }),
+      aiOn ? h('button', { class: 'link plain', text: '請 AI 再確認', on: { click: function (ev) { askAboutFinding(finding, ev.target); } } }) : null,
       h('button', { class: 'link plain', text: '忽略', on: { click: function (ev) {
-        api('/api/decision', { id: finding.id, status: 'ignored', title: finding.title, analyzed_at: data.round.analyzed_at })
+        api('/api/decision', withRound({ id: finding.id, status: 'ignored', title: finding.title, analyzed_at: data.round.analyzed_at }))
           .then(function (res) { applyResult(res, ev.target); });
       } } })
     ] : null;
@@ -677,7 +1272,7 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
     }
     var text = [finding.title, finding.body, finding.suggestion ? '建議：' + finding.suggestion : '']
       .filter(Boolean).join('\n\n');
-    api('/api/draft', { path: finding.path || '', side: finding.side, line: line, body: text, finding: finding.id })
+    api('/api/draft', withRound({ path: finding.path || '', side: finding.side, line: line, body: text, finding: finding.id }))
       .then(function (res) { applyResult(res, button); });
   }
   function whereLabel(item) {
@@ -700,7 +1295,8 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
       options.onSubmit(area.value, function (text) { busy = false; message.textContent = text || ''; });
     }
     area.addEventListener('keydown', function (ev) {
-      if (ev.isComposing) return;  // 輸入法選字時的 Enter 與 Esc 是給輸入法的
+      // 輸入法選字時的 Enter 與 Esc 是給輸入法的（Safari 確認選字的那一下 isComposing 可能是 false，keyCode 是 229）
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); submit(); }
       else if (ev.key === 'Escape' && options.onCancel && area.value === initialText) { ev.preventDefault(); options.onCancel(); }
     });
@@ -726,6 +1322,7 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
           h('b', { text: '待送出' }),
           draft.reply_to != null && commentById[draft.reply_to] ? '回覆 ' + (commentById[draft.reply_to].user || '這則留言') : null,
           draft.finding ? '採用自 ' + draft.finding + '，送出時結尾會加上「AI 輔助審查」' : null,
+          draft.ai_thread ? '由問 AI 的回答改寫，送出時結尾會加上「AI 輔助審查」' : null,
           draft.valid ? null : '這一行已經不在目前的 diff 裡，送出時會略過這則'
         ]).concat([
           h('span', { class: 'spacer' }),
@@ -795,12 +1392,24 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
     }
     return item.childNodes.length ? item : null;
   }
-  function openEditor(row, path, side, line, replyTo) {
+  // 在某一行寫留言或問 AI。點行號時兩個都能選（上方的切換）；回覆既有的留言、把 AI 的回答轉成留言時只有留言。
+  // options.value：輸入框先帶入的文字；options.aiThread：這則留言由哪一串問 AI 的回答改寫（送出時加上「AI 輔助審查」）
+  // options.range：按住 Shift 選的一段 { line, end_line }（row 是最後一行，問答掛在那裡）；options.carry：先帶入的字
+  function openEditor(row, path, side, line, replyTo, options) {
+    options = options || {};
+    var range = options.range && options.range.end_line > options.range.line ? options.range : null;
     // 這一行下面已經有討論串時，輸入框接在同一串的最後面；沒有的話才新開一串。
     var next = row.nextSibling;
     var threadRow = next && next.classList && next.classList.contains('note-row') ? next : null;
-    var open = threadRow && threadRow.querySelector('.titem.new textarea');
-    if (open) { open.focus(); return; }
+    // 只找點行號開的那一個輸入框（追問、「請 AI 再確認」的輸入框也在同一列，不能被當成它）
+    var open = threadRow && threadRow.querySelector('.titem.new[data-line-box] textarea');
+    if (open && !options.value && !range) { open.focus(); return; }
+    if (open) {
+      var openItem = open.closest('.titem.new');
+      if (range && !options.carry) options.carry = open.value;
+      if (openItem.clearRange) openItem.clearRange();
+      openItem.remove();
+    }
     var created = !threadRow;
     if (created) {
       threadRow = h('tr', { class: 'note-row' }, h('td', { colspan: '3' }, h('div', { class: 'thread' })));
@@ -809,26 +1418,1013 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
     // 只有導讀的那一列在「隱藏導讀註解」時整列不顯示；要寫留言時先讓它出現。
     var onlyNotes = threadRow.classList.contains('only-notes');
     threadRow.classList.remove('only-notes');
-    var item = h('div', { class: 'titem new' });
+    var item = h('div', { class: 'titem new', 'data-line-box': side + ':' + line });
+    // 選的那一段在 diff 上標出來；問出去、取消或改回一行時拿掉
+    var marked = [];
+    function markRange(on) {
+      marked.forEach(function (tr) { tr.classList.remove('in-range'); });
+      marked = [];
+      if (!on || !range) return;
+      var table = row.closest('table');
+      for (var n = range.line; n <= range.end_line; n += 1) {
+        var tr = table && table.querySelector(rowSelector(side, n));
+        if (tr) { tr.classList.add('in-range'); marked.push(tr); }
+      }
+    }
     function close() {
-      if (created) { threadRow.remove(); return; }
+      markRange(false);
+      if (created && !threadRow.querySelector('.ai-thread')) { threadRow.remove(); return; }
       item.remove();
       if (onlyNotes) threadRow.classList.add('only-notes');
     }
+    item.closeBox = close;
+    item.clearRange = function () { markRange(false); };
     var who = replyTo ? (replyTo.user || '這則留言') : '';
-    item.append(composer({
-      label: replyTo ? '回覆 ' + who : '新的留言', placeholder: replyTo ? '回覆 ' + who + '…' : '寫下你的留言…',
-      verb: '加入', submitLabel: '加入待送出', onCancel: close,
-      onSubmit: function (text, fail) {
-        var draft = { path: path, side: side, line: line, body: text };
-        if (replyTo) draft.reply_to = replyTo.id;
-        api('/api/draft', draft).then(function (res) {
-          if (res.ok) applyResult(res, row); else fail(res.message || '沒有儲存');
+    var canAsk = aiOn && !replyTo && !options.value;
+    var mode = options.mode === 'ask' && canAsk ? 'ask' : 'comment';
+    function commentBox(carry) {
+      return composer({
+        label: replyTo ? '回覆 ' + who : '新的留言', placeholder: replyTo ? '回覆 ' + who + '…' : '寫下你的留言…',
+        value: carry || options.value, rows: options.value ? 8 : 2, verb: '加入', submitLabel: '加入待送出', onCancel: close,
+        onSubmit: function (text, fail) {
+          var draft = { path: path, side: side, line: line, body: text };
+          if (replyTo) draft.reply_to = replyTo.id;
+          if (options.aiThread) draft.ai_thread = options.aiThread;
+          api('/api/draft', withRound(draft)).then(function (res) {
+            if (res.ok) applyResult(res, row); else fail(res.message || '沒有儲存');
+          });
+        }
+      });
+    }
+    // carry：切換「留言／問 AI」時，已經打的字跟著過去
+    function show(carry) {
+      item.textContent = '';
+      item.className = 'titem new' + (mode === 'ask' ? ' ai' : '');
+      item.setAttribute('data-for', mode === 'ask' ? 'line:' + path + ':' + side + ':' + (range ? range.line : line) : '');
+      if (canAsk) {
+        item.append(modeSwitch(mode, function (picked) {
+          var area = item.querySelector('textarea');
+          mode = picked;
+          show(area ? area.value : '');
+        }));
+      }
+      if (range) {
+        // 選了一段：寫出範圍，可以改回只問最後那一行。留言只能掛在一行，另起一行說明
+        item.append(h('div', { class: 'ask-range' }, [
+          h('span', { text: '選了第 ' + range.line + '–' + range.end_line + ' 行。' }),
+          h('button', { class: 'link', type: 'button', text: '只要第 ' + line + ' 行', on: { click: function () {
+            var area = item.querySelector('textarea');
+            markRange(false);
+            range = null;
+            show(area ? area.value : '');
+          } } })
+        ]));
+        if (mode !== 'ask') item.append(h('p', { class: 'draft-note', text: 'Gitea 的行內留言只能掛在一行：會掛在第 ' + line + ' 行。' }));
+      } else if (canAsk) {
+        item.append(h('p', { class: 'draft-note', text: '按住 Shift 再點另一個行號，可以問 AI 一段。' }));
+      }
+      if (options.aiThread) {
+        item.append(h('div', { class: 'tmeta', text: '由問 AI 的回答改寫：改好再加入待送出。送出時結尾會加上「AI 輔助審查」。' }));
+      }
+      item.append(mode === 'ask'
+        ? askBox({ target: { kind: 'lines', path: path, side: side, line: range ? range.line : line, end_line: line }, host: item, question: carry,
+            onCancel: close, onStarted: function () { markRange(false); },
+            place: function (node) { aiZoneIn(threadEl, true).append(node); } })
+        : commentBox(carry));
+      var area = item.querySelector('textarea');
+      if (area) area.focus();
+    }
+    var threadEl = threadRow.querySelector('.thread');
+    var zoneEl = aiZoneIn(threadEl, false);
+    if (zoneEl) threadEl.insertBefore(item, zoneEl); else threadEl.append(item);
+    markRange(true);
+    show(options.carry);
+  }
+  // diff 裡某一行的那一列（新版那一側是新增或沒變的行，舊版那一側是刪掉的行）
+  function rowSelector(side, line) {
+    return side === 'old' ? 'tr[data-kind="del"][data-old="' + line + '"]' : 'tr[data-kind]:not([data-kind="del"])[data-new="' + line + '"]';
+  }
+  // 點行號之後選要留言還是問 AI
+  function modeSwitch(mode, onPick) {
+    return h('span', { class: 'seg mode', role: 'group', 'aria-label': '要留言還是問 AI' }, [['comment', '留言'], ['ask', '問 AI']].map(function (pair) {
+      return h('button', { 'aria-pressed': String(mode === pair[0]), text: pair[1], on: { click: function () { if (mode !== pair[0]) onPick(pair[0]); } } });
+    }));
+  }
+
+  // ---- 問 AI ------------------------------------------------------------------------------------
+  // 回答只有自己看得到，不會送到 Gitea，也不會自己變成留言。同一行上的問答都放在最後面的一塊淡底區（.ai-zone），
+  // 和公開的討論分開。正在回答的那一串記在 aiRunning：頁面因為別的操作重畫時，沿用畫面上的那一個節點，不打斷回答。
+  var aiRunning = {};
+  // 開著的追問與「請 AI 再確認」輸入框（'follow:<串>'、'finding:<意見>'）與打到一半的字：頁面重畫後照樣放回去
+  var aiOpen = {}, aiDrafts = {};
+  // 用 @ 標記檔案時認得的路徑：這個 PR 改的檔案，加上搜尋時出現過的專案檔案；只寫檔名而專案裡只有一個時，檔名 → 完整路徑。
+  // mentionLookup：問題裡像檔案、還不認得的 @ 查過的結果（'pending'／'one'／'many'／'none'），同一個字只查一次。
+  // 按住 Shift 選一段時，上一次點的那一行
+  // lookupWatchers：查到結果時要重算的輸入框（每個問 AI 的輸入框一個）；mentionBoxes：給每個選單一個 id
+  var knownPaths = {}, mentionLookup = {}, lookupWatchers = [], mentionBoxes = 0;
+  data.files.forEach(function (file) { knownPaths[file.path] = true; });
+  var lineAnchor = null;
+  // 和服務的 MAX_LINE_SPAN 一樣
+  var MAX_LINE_SPAN = 200;
+  // 每一串收成一行還是展開：使用者按過「收起／展開」的存在這個瀏覽器（重新整理也一樣）；這一頁剛問的串記在 aiFresh，預設展開。
+  // 需求來源：2026-12-02 使用者「AI 問答希望可以收合，而不是只有刪除才能讓那塊消失」
+  var AI_FOLD_KEY = 'forge-pr-review:ai-open:' + data.storage_key;
+  var aiFold = {};
+  try { aiFold = JSON.parse(localStorage.getItem(AI_FOLD_KEY) || '{}') || {}; } catch (err) { aiFold = {}; }
+  var aiFresh = {};
+  function setAiFold(id, open) {
+    if (!id) return;
+    aiFold[id] = open;
+    try { localStorage.setItem(AI_FOLD_KEY, JSON.stringify(aiFold)); } catch (err) { /* 存不了只影響這一頁 */ }
+  }
+  function aiIsOpen(thread) { return PageLogic.threadOpen(aiFold[thread.id], aiFresh[thread.id], !!aiRunning[thread.id]); }
+  var AI_PRIVATE = '只有你看得到，不會送到 Gitea';
+  var TOKEN_FMT = function (n) { return Number(n || 0).toLocaleString('en-US'); };
+
+  function aiSignature(thread) {
+    var last = thread.turns[thread.turns.length - 1] || {};
+    return [thread.id, thread.anchor, thread.turns.length, last.status || '', (last.answer || '').length, !!aiRunning[thread.id]];
+  }
+  function aiKey(target) {
+    target = target || {};
+    if (target.kind === 'finding') return 'finding:' + target.id;
+    if (target.kind === 'lines') return 'line:' + target.path + ':' + target.side + ':' + target.line;
+    if (target.kind === 'file') return 'file:' + target.path;
+    return 'pr';
+  }
+  // 淡底區：放在一個討論串（.thread）的最後面。create 為 true 時沒有就新建；withHead 為 false 時不寫「只有你看得到」（整個 PR 的區塊本身就說了）
+  function aiZoneIn(container, create, withHead) {
+    for (var node = container.lastElementChild; node; node = node.previousElementSibling) {
+      if (node.classList.contains('ai-zone')) return node;
+    }
+    if (!create) return null;
+    var zone = h('div', { class: 'ai-zone' }, withHead === false ? null : h('div', { class: 'ai-zone-head', text: AI_PRIVATE }));
+    container.append(zone);
+    return zone;
+  }
+  function aiZoneNode(threads, withHead) {
+    return h('div', { class: 'ai-zone' }, [withHead === false ? null : h('div', { class: 'ai-zone-head', text: AI_PRIVATE })].concat(threads.map(aiThreadView)));
+  }
+  // 淡底區裡已經沒有問答也沒有開著的輸入框：整塊拿掉
+  function dropEmptyZone(zone) {
+    if (zone && zone.classList && zone.classList.contains('ai-zone') && !zone.querySelector('.ai-thread, .titem.new')) zone.remove();
+  }
+  // 一串問答（某一行、某一則意見或整個 PR）
+  function aiThreadView(thread) {
+    var running = aiRunning[thread.id];
+    if (running) return running.node;
+    var node = h('div', { class: 'ai-thread', id: 'ai-' + thread.id, 'data-for': aiKey(thread.target) });
+    fillAiThread(node, thread, true);
+    if (aiOpen['follow:' + thread.id]) {
+      // 畫好、放進頁面之後再接上追問的輸入框（不搶焦點）
+      Promise.resolve().then(function () { if (node.isConnected) followUp(aiById[thread.id] || thread, node, true); });
+    }
+    return node;
+  }
+  // 不在原本位置的（那一行已經改了、這一輪已經沒有了）寫出問的是什麼
+  function aiWhere(thread) {
+    if (thread.anchor === 'file') return '問的是第 ' + thread.target.line + ' 行；那一行已經改了。';
+    if (thread.anchor === 'gone') return '問的是' + (thread.label || '這個 PR 的一部分') + '；這一輪已經沒有了。';
+    return '';
+  }
+  // 標題列：收成一行時寫「你問 AI · 問的是哪裡：問了什麼 · 回答完了沒」，展開時寫「你問 AI · 問的是哪裡 · 日期」；右邊是「收起／展開」。
+  // 收起只是把這一串收成一行，留在原地，之後回來還找得到
+  function aiHead(thread, node) {
+    var first = thread.turns[0] || {};
+    var toggle = h('button', { class: 'link', 'aria-expanded': String(!node.classList.contains('folded')) });
+    function sync() {
+      var open = !node.classList.contains('folded');
+      toggle.textContent = open ? '收起' : '展開';
+      toggle.setAttribute('aria-expanded', String(open));
+    }
+    toggle.addEventListener('click', function () {
+      node.classList.toggle('folded');
+      setAiFold(thread.id || (node.id || '').replace(/^ai-/, ''), !node.classList.contains('folded'));
+      sync();
+    });
+    sync();
+    var status = h('span', { class: 'st', text: PageLogic.threadStatus(thread) });
+    return h('div', { class: 'ai-head' }, [
+      h('b', { text: '你問 AI' }),
+      h('span', { class: 'where', text: '· ' + PageLogic.threadScope(thread) }),
+      h('span', { class: 'what', text: first.question || '' }),
+      h('span', { class: 'date', text: shortDate(first.at) ? '· ' + shortDate(first.at) : '' }),
+      h('span', { class: 'spacer' }),
+      status,
+      toggle
+    ]);
+  }
+  function fillAiThread(node, thread, withActions) {
+    node.textContent = '';
+    node.classList.toggle('folded', !aiIsOpen(thread));
+    var body = h('div', { class: 'ai-body' });
+    thread.turns.forEach(function (turn, index) {
+      body.append(aiQuestion(turn, index === 0, index === 0 ? aiWhere(thread) : ''), aiAnswer(turn));
+    });
+    if (withActions) body.append(aiActions(thread, node));
+    node.append(aiHead(thread, node), body);
+  }
+  // 問題：第一個問題的「你問 AI」與日期寫在標題列，這裡只放內容；追問另外標「追問」
+  function aiQuestion(turn, first, where) {
+    return h('div', { class: 'titem ai ask' }, [
+      first ? null : h('div', { class: 'tmeta' }, dotted([h('b', { text: '追問' }), shortDate(turn.at)])),
+      where ? h('div', { class: 'ai-where', text: where }) : null,
+      h('div', { class: 'ttext', text: turn.question }),
+      turn.files && turn.files.length ? h('div', { class: 'ai-where', text: '另外附上：' + turn.files.join('、') }) : null
+    ]);
+  }
+  function setNote(node, text) { node.textContent = text || ''; node.hidden = !text; }
+  // 一個回答。標題列只寫「AI · 模型」（供應者放在滑鼠停留的說明），回答的狀態另起一行。refs 有給時，把會變動的節點交出去
+  function aiAnswer(turn, refs) {
+    var body = h('div', { class: 'ttext' }, turn.answer ? richText(turn.answer) : null);
+    var note = h('p', { class: 'ai-note' });
+    setNote(note, PageLogic.turnNote(turn));
+    var tools = h('span');
+    var tail = h('div');
+    fillAiProblem(tail, turn.status === 'error' ? turn.error : null);
+    if (refs) { refs.body = body; refs.note = note; refs.tools = tools; refs.tail = tail; }
+    var source = turn.model || turn.provider_name || '';
+    return h('div', { class: 'titem ai answer' }, [
+      h('div', { class: 'tmeta' }, dotted([h('b', { text: 'AI' }), source ? h('span', { text: source, title: turn.provider_name || '' }) : null])
+        .concat([h('span', { class: 'spacer' }), tools])),
+      note, body, tail
+    ]);
+  }
+  // 出錯時：白話的原因與下一步；服務或工具回的原文只當資料附在後面
+  function fillAiProblem(tail, error) {
+    tail.textContent = '';
+    if (!error) return;
+    tail.append(h('p', { class: 'ai-error', text: error.message || '沒有完成。' }));
+    var step = PageLogic.nextStep(error);
+    if (step === 'settings') {
+      tail.append(h('p', { class: 'ai-note' }, h('button', { class: 'link strong', text: '打開設定', on: { click: function () { openSettings('ai'); } } })));
+    } else if (step === 'reload') {
+      tail.append(h('p', { class: 'ai-note' }, h('button', { class: 'link strong', text: '重新整理頁面', on: { click: function () { window.location.reload(); } } })));
+    }
+    if (error.detail) tail.append(h('details', { class: 'ai-detail' }, [h('summary', { text: '服務回的原文' }), h('div', { text: error.detail })]));
+  }
+  // 一串下面的動作：最後一輪出錯時先給「再問一次」（帶入同一個問題）；刪除放在最右邊、用灰字
+  function aiActions(thread, node) {
+    var item = h('div', { class: 'titem actions' });
+    var last = thread.turns[thread.turns.length - 1] || {};
+    if (last.status === 'error') {
+      item.append(h('button', { class: 'link strong', text: '再問一次', on: { click: function () { followUp(thread, node, false, last.question); } } }));
+    } else {
+      item.append(h('button', { class: 'link strong', text: '追問', on: { click: function () { followUp(thread, node); } } }));
+    }
+    if (PageLogic.lastAnswer(thread)) {
+      item.append(h('button', { class: 'link plain', text: '轉成留言', on: { click: function () { convertToComment(thread); } } }));
+    }
+    item.append(h('button', { class: 'link quiet push', text: '刪除', on: { click: function (ev) {
+      ev.target.disabled = true;
+      api('/api/ai/delete', { thread: thread.id }).then(function (res) { applyResult(res, node); });
+    } } }));
+    return item;
+  }
+  // 把收到的一串存進即時狀態（不重畫：別的地方還開著的輸入框不會被清掉）
+  function upsertThread(summary) {
+    if (!live || !summary) return;
+    var list = (live.ai_threads || []).filter(function (item) { return item.id !== summary.id; });
+    list.push(summary);
+    list.sort(function (a, b) { return Number(a.id.slice(1)) - Number(b.id.slice(1)); });
+    live.ai_threads = list;
+    indexLive();
+    Object.keys(fileViews).forEach(function (path) { fileViews[path].markAiSynced(); });
+  }
+
+  // 「會送到：」的選單。這個專案沒選過時先顯示「請選一家」，不自己挑；選了之後記在這台電腦上
+  // inSettings：在設定面板裡（不放「連接別家…」，那一家就在下面；前面的字由設定面板寫）
+  function aiChooser(inSettings) {
+    var select = h('select', { 'aria-label': '會送到哪一家 AI' });
+    var wrap = h('span', { class: 'ask-to' }, [inSettings ? null : '會送到：', select]);
+    var drawn = false;
+    function fill() {
+      if (drawn && !wrap.isConnected) return false;
+      drawn = true;
+      select.textContent = '';
+      if (!aiState.selected) select.append(h('option', { value: '', text: '請選一家', disabled: true }));
+      (aiState.providers || []).filter(function (p) { return p.configured; }).forEach(function (p) {
+        select.append(h('option', { value: p.id, text: p.name + (p.ready ? '' : '（還沒設定好）') }));
+      });
+      if (!inSettings) select.append(h('option', { value: '__settings', text: '連接別家…' }));
+      select.value = aiState.selected || '';
+      return true;
+    }
+    select.addEventListener('change', function () {
+      if (select.value === '__settings') { select.value = aiState.selected || ''; openSettings('ai'); return; }
+      select.disabled = true;
+      api('/api/ai/choose', { provider: select.value }).then(function (res) {
+        select.disabled = false;
+        if (res.ok) setAiState(res.ai);
+        else { window.alert(res.message || '沒有存起來。'); fill(); }
+      });
+    });
+    fill();
+    aiWatchers.push(fill);
+    return wrap;
+  }
+
+  // 「會附上什麼」展開後的清單：每一段只寫例外（沒有附上、只附一部分），附上的照常就不再寫「附上」
+  // 服務給的段落名稱是寫給 AI 看的；頁面上換成使用者的說法（只改顯示，送出去的附件名稱不變）
+  var SECTION_WORD = { '提問對象': '你問的地方' };
+  function sectionLine(section) {
+    var label = SECTION_WORD[section.label] || section.label;
+    // note 本身就說明附了什麼（「只附前 600 行」「讀不到內容，只附上檔名」）；沒有 note 才寫「只附一部分」
+    var state = section.status === 'omitted' ? '，沒有附上' : section.status === 'shortened' ? '，' + (section.note || '只附一部分') : '';
+    return label + '：約 ' + TOKEN_FMT(section.tokens) + ' token' + state;
+  }
+
+  // 問 AI 的輸入框。opts：target（新的問題問什麼）或 thread（追問哪一串）、host（包著輸入框、送出後要收掉的節點）、
+  // question（先帶入的問題）、placeholder、stay（送出後輸入框留著，給整個 PR 的區塊用）、lazy（點進輸入框才整理附件）、
+  // place（新的一串要放在哪裡；沒給時放在輸入框旁邊）、onCancel
+  function askBox(opts) {
+    var wrap = h('div', { class: 'composer ask' });
+    var text = opts.draftKey && aiDrafts[opts.draftKey] != null ? aiDrafts[opts.draftKey] : opts.question || '';
+    var preview = { key: null, manifest: null, history: null, loading: false, error: '', stale: false };
+    var busy = false;
+    var area, message, context, notice, send;
+    // 用 @ 標記相關的檔案，一起附上（需求來源：2026-12-02 使用者「問問題可能和其他檔案有關，要能標記其他檔案」，
+    // 之後補充「是用 @ 的方式去標記去找，不是用附檔的方式」）。問題裡每個認得的 @路徑 都會附上；不要了就把它從問題裡刪掉。
+    // 追問時，先前已經附上的只寫數量；提問的那個檔案本身（問 AI 意見時是意見所在的檔案）不列也不附
+    var attached = opts.thread ? (opts.thread.files || []) : [];
+    var aboutTarget = opts.thread ? opts.thread.target || {} : opts.target || {};
+    var targetFinding = aboutTarget.kind === 'finding' ? findings.filter(function (item) { return item.id === aboutTarget.id; })[0] : null;
+    var targetPath = aboutTarget.kind === 'lines' || aboutTarget.kind === 'file' ? aboutTarget.path
+      : aboutTarget.kind === 'finding' ? aboutTarget.path || (targetFinding && targetFinding.path) || '' : '';
+    var files = [], shown = { self: [], again: [], files: [], dropped: [] };
+    var filesRow = null, menu = null, previewTimer = null, lookupTimer = null, lookupWaiters = [];
+    var mention = { at: null, query: '', exact: false, items: [], found: [], active: -1, moved: false, seq: 0, timer: null, searching: false, searchable: true };
+    var menuId = 'mention-menu-' + (mentionBoxes += 1);
+    function maxFiles() { return aiState.max_files || 8; }
+    // 追問時這一串已經附滿了：不能再附，選單也只寫這一句
+    function full() { return attached.length >= maxFiles(); }
+    function taken(path) { return path === targetPath || files.indexOf(path) >= 0 || attached.indexOf(path) >= 0; }
+    function say(words) { return h('div', { text: words }); }
+    // 從問題裡算出要附上的檔案；變了就重新整理「會附上什麼」（整理的時候先寫「整理要附上的內容…」，不留舊的摘要）
+    function syncFiles() {
+      var value = area ? area.value : text;
+      shown = PageLogic.splitMentions(PageLogic.mentionedPaths(value, knownPaths), targetPath, attached, maxFiles());
+      var changed = shown.files.join('\n') !== files.join('\n');
+      files = shown.files;
+      drawFiles();
+      lookupUnknown(value, false);
+      if (changed) {
+        preview = { key: null, manifest: null, history: null, loading: true, error: '', stale: false };
+        showContext();
+        clearTimeout(previewTimer);
+        previewTimer = setTimeout(loadPreview, 400);
+      }
+    }
+    // 輸入框下面：一行一件事——先前附過的、這次會附上的（或怎麼標記）、標了卻不會附上的與原因
+    function drawFiles() {
+      if (!filesRow) return;
+      var value = area ? area.value : text;
+      filesRow.textContent = '';
+      if (attached.length) filesRow.append(say('先前已附上：' + attached.join('、')));
+      if (full()) filesRow.append(say('這一串已經附上 ' + maxFiles() + ' 個檔案，不能再附了。'));
+      else filesRow.append(say(files.length ? '會一起附上：' + files.join('、') : '打 @ 再從清單選檔案，會一起附上。'));
+      if (shown.self.length) filesRow.append(say('@' + shown.self[0] + ' 是你問的檔案，本來就會附上。'));
+      if (shown.again.length) filesRow.append(say(shown.again.map(function (path) { return '@' + path; }).join('、') + ' 先前已附上，不用再附。'));
+      if (shown.dropped.length) {
+        filesRow.append(say('這幾個不會附上' + (full() ? '' : attached.length ? '（一串最多 ' + maxFiles() + ' 個）' : '（一次最多 ' + maxFiles() + ' 個）')
+          + '：' + shown.dropped.join('、')));
+      }
+      // 像檔案、卻沒有對到的 @：查過了才說；游標正停在上面、選單開著的那一個還在打，不說；這一串附滿了也不說（本來就不能再附）
+      var none = [], many = [];
+      if (!full()) PageLogic.unknownMentions(value, knownPaths).forEach(function (item) {
+        if (mention.at && item.start === mention.at.start) return;
+        var found = mentionLookup[item.token];
+        if (found && found.state === 'none') none.push('@' + item.token);
+        if (found && found.state === 'many') many.push('@' + item.token);
+      });
+      if (none.length) filesRow.append(say(none.join('、') + ' 沒有對到專案裡的檔案，不會附上。'));
+      if (many.length) filesRow.append(say(many.join('、') + ' 對到好幾個檔案，請打 @ 從清單選一個。'));
+    }
+    // 問題裡像檔案、還不認得的 @（例如只寫檔名、一次貼上整個路徑）：停下來 0.3 秒後向服務查。
+    // 寫的是完整路徑，或專案裡只有一個檔案叫這個名字，就認得、會附上；送出時還沒查完的，等查完再送
+    function waitingTokens(value) {
+      return PageLogic.unknownMentions(value, knownPaths).filter(function (item) {
+        var found = mentionLookup[item.token];
+        return !found || found.state === 'pending';
+      });
+    }
+    function lookupUnknown(value, now) {
+      var tokens = PageLogic.unknownMentions(value, knownPaths).map(function (item) { return item.token; })
+        .filter(function (token) { return !mentionLookup[token] || mentionLookup[token].state === 'error'; });
+      clearTimeout(lookupTimer);
+      if (tokens.length) lookupTimer = setTimeout(function () { tokens.forEach(lookupToken); }, now ? 0 : 300);
+    }
+    function lookupToken(token) {
+      if (mentionLookup[token] && mentionLookup[token].state !== 'error') return;
+      mentionLookup[token] = { state: 'pending' };
+      api('/api/ai/files', { query: token }).then(function (res) {
+        if (!res.ok) { mentionLookup[token] = { state: 'error' }; }  // 連不上：不說「沒有對到」，下次再查
+        else {
+          var changed = data.files.map(function (file) { return file.path; });
+          var result = PageLogic.resolveMention(token, changed.concat(res.matches || []));
+          mentionLookup[token] = result;
+          if (result.state === 'one') knownPaths[token] = result.path === token ? true : result.path;
+        }
+        lookupWatchers = lookupWatchers.filter(function (watch) { return watch() !== false; });
+      });
+    }
+    // 查到結果（不論是哪一個輸入框問的）：重算要附上的檔案；送出在等的話，查完就送
+    function afterLookup() {
+      if (!wrap.isConnected) return false;
+      if (!area) return true;
+      refresh();
+      if (lookupWaiters.length && !waitingTokens(area.value).length) {
+        var run = lookupWaiters;
+        lookupWaiters = [];
+        run.forEach(function (fn) { fn(); });
+      }
+      return true;
+    }
+    function refresh() {
+      syncFiles();
+      if (document.activeElement === area) updateMention();
+      drawFiles();
+    }
+    // 打 @ 之後，輸入框下面列出檔案：沒打字時是這個 PR 改的檔案，打了檔名的一部分再加上專案裡沒有改到的
+    function closeMention() {
+      mention.at = null;
+      mention.items = [];
+      mention.searching = false;
+      clearTimeout(mention.timer);
+      if (menu) { menu.hidden = true; menu.textContent = ''; }
+      if (area) area.removeAttribute('aria-activedescendant');
+    }
+    // 游標目前所在的 @（有選取範圍時不算）
+    function caretMention() {
+      if (!area || area.selectionStart !== area.selectionEnd) return null;
+      return PageLogic.mentionAt(area.value, area.selectionStart);
+    }
+    function updateMention() {
+      if (!area || !menu) return;
+      var at = caretMention();
+      var done = at ? PageLogic.mentionDone(at.query, knownPaths) : '';
+      // 路徑後面又接了字（「@ui/Coupon.kt還有」）：已經標好了，不開選單
+      if (!at || done === 'past') { closeMention(); return; }
+      var fresh = !mention.at || mention.at.start !== at.start || mention.query !== at.query;
+      if (fresh) {
+        mention.active = -1;
+        mention.moved = false;
+        // 等搜尋回來之前，先用上一次的結果在頁面上過濾，不會一下子變成「找不到」
+        var lower = at.query.toLowerCase();
+        mention.found = mention.found.filter(function (path) { return path.toLowerCase().indexOf(lower) >= 0; });
+      }
+      mention.at = at;
+      mention.query = at.query;
+      mention.exact = done === 'exact';
+      if (fresh) {
+        clearTimeout(mention.timer);
+        mention.searching = !!at.query && !full();
+        if (mention.searching) mention.timer = setTimeout(searchMention, 150);
+      }
+      renderMention();
+    }
+    function renderMention() {
+      if (!menu || !mention.at) return;
+      menu.textContent = '';
+      if (full()) {
+        mention.items = [];
+        menu.hidden = false;
+        menu.append(h('p', { class: 'draft-note', text: '這一串已經附上 ' + maxFiles() + ' 個檔案，不能再附了。' }));
+        area.removeAttribute('aria-activedescendant');
+        return;
+      }
+      var query = mention.query.toLowerCase();
+      var changedPaths = data.files.map(function (file) { return file.path; });
+      var matching = changedPaths.filter(function (path) { return !taken(path) && (!query || path.toLowerCase().indexOf(query) >= 0); });
+      var changed = matching.slice(0, 20);
+      var others = query ? mention.found.filter(function (path) { return !taken(path) && changedPaths.indexOf(path) < 0; }) : [];
+      mention.items = changed.concat(others);
+      // 停在已標記的路徑結尾、也沒有更長的檔名可選：不開選單（不會出現「找不到」和「會一起附上」互相矛盾）
+      if (mention.exact && !mention.items.length) { closeMention(); return; }
+      // 沒有按過 ↑ ↓ 時，只有確定是在找檔案才預先選第一個（Enter 才會標記）；「@Module」這類標註按 Enter 照樣換行
+      if (!mention.moved) {
+        mention.active = mention.items.length && !mention.exact && PageLogic.strongMention(mention.items[0], mention.query) ? 0 : -1;
+      }
+      if (mention.active >= mention.items.length) mention.active = -1;
+      menu.hidden = false;
+      var index = 0;
+      [['這個 PR 改的檔案', changed, matching.length - changed.length], ['專案裡沒有改到的檔案', others, 0]].forEach(function (group) {
+        if (!group[1].length) return;
+        menu.append(h('div', { class: 'flabel', text: group[0] }));
+        group[1].forEach(function (path) {
+          var on = index === mention.active;
+          var option = h('button', { type: 'button', role: 'option', id: menuId + '-' + index, class: on ? 'active' : null, 'aria-selected': String(on), tabindex: '-1', text: path });
+          option.addEventListener('click', function () { pickMention(path); });
+          menu.append(option);
+          index += 1;
         });
+        if (group[2] > 0) menu.append(h('p', { class: 'draft-note', text: '還有 ' + group[2] + ' 個，打檔名的一部分可以縮小範圍。' }));
+      });
+      if (!mention.items.length) {
+        menu.append(h('p', { class: 'draft-note', text: mention.searching ? '搜尋中…'
+          : !query ? '這個 PR 改的檔案都已經標記了，打檔名的一部分可以找其他檔案。'
+          : mention.searchable ? '找不到符合的檔案。' : '讀不到 PR 那一版的其他檔案，只能標記這個 PR 改的檔案。' }));
+      } else {
+        menu.append(h('p', { class: 'draft-note', text: mention.active >= 0 ? '↑ ↓ 選，Enter 或 Tab 標記，Esc 關掉。' : '按 ↓ 選檔案，Tab 直接標記第一個，Esc 關掉。' }));
+      }
+      if (mention.active >= 0) area.setAttribute('aria-activedescendant', menuId + '-' + mention.active);
+      else area.removeAttribute('aria-activedescendant');
+      var current = menu.querySelector('button.active');
+      if (current && current.scrollIntoView) current.scrollIntoView({ block: 'nearest' });
+    }
+    function searchMention() {
+      if (!mention.at || !mention.query) return;
+      var seq = ++mention.seq, query = mention.query;
+      api('/api/ai/files', { query: query }).then(function (res) {
+        if (seq !== mention.seq) return;
+        if (res.ok) (res.matches || []).forEach(function (path) { knownPaths[path] = true; });
+        if (!mention.at || mention.query !== query) return;
+        mention.found = res.ok ? res.matches || [] : [];
+        mention.searchable = !res.ok || res.searchable !== false;
+        mention.searching = false;
+        // 搜尋帶回了新認得的路徑：問題裡手打或貼上的完整路徑這時才對得上，「會一起附上」跟著更新
+        syncFiles();
+        updateMention();
+        drawFiles();
+      });
+    }
+    // 選了一個：把「@打到一半的字」（連同游標後面還連著的檔名字元）換成「@完整路徑 」。
+    // 用瀏覽器的插入文字，⌘Z 可以復原這一次標記；不支援時直接改字
+    function pickMention(path) {
+      var at = mention.at;
+      if (!at || !area || !path) return;
+      var end = PageLogic.mentionEnd(area.value, area.selectionStart);
+      var spaced = /\s/.test(area.value.charAt(end));
+      var insert = '@' + path + (spaced ? '' : ' ');
+      knownPaths[path] = true;
+      closeMention();
+      area.focus();
+      area.setSelectionRange(at.start, end);
+      var done = false;
+      try { done = !!(document.execCommand && document.execCommand('insertText', false, insert)); } catch (err) { done = false; }
+      if (!done) {
+        area.value = area.value.slice(0, at.start) + insert + area.value.slice(end);
+        area.setSelectionRange(at.start + insert.length, at.start + insert.length);
+        area.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      if (spaced) area.setSelectionRange(at.start + insert.length + 1, at.start + insert.length + 1);
+      closeMention();
+    }
+    function draw(errorEvent) {
+      wrap.textContent = '';
+      var ready = PageLogic.askReady(aiState);
+      if (ready.state === 'none' || ready.state === 'project' || ready.state === 'problem') {
+        // 沒有連接任何一家（或讀不到設定）：入口照常顯示，按了引導到設定
+        wrap.append(h('div', { class: 'ask-empty' }, [
+          h('p', { text: ready.message }),
+          h('p', { class: 'draft-note', text: '連接哪一家由你決定。' }),
+          h('p', { class: 'draft-note', text: '問的時候，這個 PR 的 diff 與相關的檔案會送到那一家。' }),
+          h('div', { class: 'composer-foot' }, [
+            h('span', { class: 'spacer' }),
+            opts.onCancel ? h('button', { class: 'link plain', text: '取消', on: { click: opts.onCancel } }) : null,
+            ready.state !== 'project' ? h('button', { class: 'outline', text: '打開設定', on: { click: function () { openSettings('ai'); } } }) : null
+          ])
+        ]));
+        return;
+      }
+      area = h('textarea', {
+        rows: '2', placeholder: opts.thread ? '接著問…' : opts.placeholder || '想問 AI 什麼？', 'aria-label': opts.thread ? '追問' : '要問 AI 的問題',
+        maxlength: String(aiState.max_question || 4000)
+      });
+      area.value = text;
+      filesRow = h('div', { class: 'ask-files' });
+      menu = h('div', { class: 'mention-menu', id: menuId, role: 'listbox', 'aria-label': '要標記的檔案', hidden: true });
+      // 點選單裡的任何地方（選項、分組標題、說明）輸入框都不失去焦點，選單不會被關掉
+      menu.addEventListener('mousedown', function (ev) { ev.preventDefault(); });
+      area.setAttribute('aria-autocomplete', 'list');
+      area.setAttribute('aria-controls', menuId);
+      mention = { at: null, query: '', exact: false, items: [], found: [], active: -1, moved: false, seq: mention.seq, timer: null, searching: false, searchable: true };
+      files = [];
+      syncFiles();
+      area.addEventListener('input', function () {
+        text = area.value;
+        if (opts.draftKey) aiDrafts[opts.draftKey] = text;
+        if (opts.onInput) opts.onInput(text);
+        refresh();
+      });
+      area.addEventListener('click', updateMention);
+      // 游標用任何方式移動（方向鍵、⌘←、全選）之後重新判斷；Enter／Tab／Esc 與選單裡的 ↑ ↓ 由 keydown 處理，這裡不重開選單
+      area.addEventListener('keyup', function (ev) {
+        if (ev.isComposing || /^(Enter|Tab|Escape|Shift|Meta|Control|Alt)$/.test(ev.key)) return;
+        if (mention.at && mention.items.length && /^(ArrowUp|ArrowDown)$/.test(ev.key) && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey) return;
+        updateMention();
+      });
+      area.addEventListener('blur', function () { setTimeout(function () { if (document.activeElement !== area) closeMention(); }, 150); });
+      area.addEventListener('focus', loadPreview);
+      area.addEventListener('keydown', function (ev) {
+        // 輸入法選字時的 Enter 與 Esc 是給輸入法的（Safari 確認選字的那一下 isComposing 可能是 false，keyCode 是 229）
+        if (ev.isComposing || ev.keyCode === 229) return;
+        var plain = !ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey;
+        // 游標可能用別的方式移走了（全選、⌘←、滑鼠拖曳）：先用目前的游標重算，對不上就關掉選單，這個鍵照平常處理
+        if (mention.at) {
+          var live = caretMention();
+          if (!live || live.start !== mention.at.start || live.query !== mention.query) closeMention();
+        }
+        // @ 的選單開著時：↑ ↓ 選、Enter（選好了才算）或 Tab 標記、Esc 只關掉選單（不取消提問）。有按 Shift、⌘ 等的照平常處理
+        if (mention.at && mention.items.length && plain && (ev.key === 'ArrowDown' || ev.key === 'ArrowUp')) {
+          ev.preventDefault();
+          var count = mention.items.length, down = ev.key === 'ArrowDown';
+          mention.moved = true;
+          mention.active = mention.active < 0 ? (down ? 0 : count - 1) : (mention.active + (down ? 1 : -1) + count) % count;
+          renderMention();
+          return;
+        }
+        if (mention.at && plain && ((ev.key === 'Enter' && mention.active >= 0) || (ev.key === 'Tab' && mention.items.length))) {
+          ev.preventDefault();
+          pickMention(mention.items[Math.max(mention.active, 0)]);
+          return;
+        }
+        if (mention.at && ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeMention(); return; }
+        if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); submit(); }
+        else if (ev.key === 'Escape' && opts.onCancel && area.value === (opts.question || '')) { ev.preventDefault(); opts.onCancel(); }
+      });
+      message = h('span', { class: 'error' });
+      context = h('div', { class: 'ask-context' });
+      notice = h('p', { class: 'ai-note', text: ready.state === 'ready' ? '' : ready.message });
+      send = h('button', { class: 'outline', text: '送出問題', on: { click: submit } });
+      send.disabled = ready.state !== 'ready' || busy;
+      wrap.append(
+        area, menu, filesRow,
+        h('div', { class: 'composer-foot' }, [aiChooser(), h('span', { class: 'spacer' }), h('span', { text: AI_PRIVATE })]),
+        context, notice,
+        h('div', { class: 'composer-foot' }, [
+          h('span', { text: SUBMIT_KEY + ' 送出' + (opts.onCancel ? '，Esc 取消' : '') }),
+          message,
+          h('span', { class: 'spacer' }),
+          opts.onCancel ? h('button', { class: 'link plain', text: '取消', on: { click: opts.onCancel } }) : null,
+          send
+        ])
+      );
+      if (errorEvent) {
+        var tail = h('div');
+        fillAiProblem(tail, errorEvent);
+        notice.after(tail);
+      }
+      showContext();
+      if (!opts.lazy || text) loadPreview();
+    }
+    // 送出之前看得到會附上什麼：一行摘要，「看細節」展開
+    function loadPreview() {
+      var ready = PageLogic.askReady(aiState);
+      if (ready.state === 'none' || ready.state === 'project' || ready.state === 'problem') return;
+      var key = (aiState.selected || '') + '|' + files.join('\n');
+      if (preview.key === key && (preview.manifest || preview.loading || preview.stale)) return;
+      preview = { key: key, manifest: null, history: null, rounds: null, loading: true, error: '', stale: false };
+      showContext();
+      var asked = opts.thread ? { thread: opts.thread.id } : { target: opts.target };
+      if (files.length) asked.files = files.slice();
+      api('/api/ai/preview', withRound(asked)).then(function (res) {
+        if (preview.key !== key) return;
+        preview.loading = false;
+        if (res.ok) { preview.manifest = res.manifest; preview.history = res.history; preview.rounds = res.rounds; }
+        else { preview.error = res.message || '看不到會附上什麼。'; preview.stale = !!res.stale; }
+        showContext();
+      });
+    }
+    function showContext() {
+      if (!context) return;
+      context.textContent = '';
+      if (preview.loading) { context.append(h('span', { text: '整理要附上的內容…' })); return; }
+      if (preview.error) {
+        context.append(h('span', { class: 'ai-error', text: preview.error }));
+        if (preview.stale && send) send.disabled = true;
+        return;
+      }
+      if (!preview.manifest) return;
+      var list = h('div', { hidden: true }, [
+        h('ul', null, (preview.manifest.summary || []).map(function (line) { return h('li', { text: line }); })),
+        h('ul', null, (preview.manifest.sections || []).map(function (section) { return h('li', { text: sectionLine(section) }); }))
+      ]);
+      var more = h('button', { class: 'link', 'aria-expanded': 'false', text: '看細節' });
+      more.addEventListener('click', function () {
+        list.hidden = !list.hidden;
+        more.setAttribute('aria-expanded', String(!list.hidden));
+        more.textContent = list.hidden ? '看細節' : '收起細節';
+      });
+      // contextLine 寫的是「附上 9 段，約 1,238 token…」，前面接「會」就是一句話
+      context.append(h('span', { text: '會' + PageLogic.contextLine(preview.manifest, preview.history, preview.rounds) + '。' }), more, list);
+    }
+    function submit() {
+      if (busy || !area) return;
+      var question = area.value.trim();
+      if (!question) { area.focus(); return; }
+      var ready = PageLogic.askReady(aiState);
+      if (ready.state !== 'ready') { message.textContent = ready.message; return; }
+      if (preview.stale) { message.textContent = preview.error; return; }
+      closeMention();
+      syncFiles();
+      // 問題裡還有像檔案、還沒查完的 @（例如剛貼上的路徑）：查完再送，才不會漏附使用者標記的檔案
+      if (waitingTokens(area.value).length) {
+        message.textContent = '確認 @ 標記的檔案…';
+        lookupUnknown(area.value, true);
+        if (!lookupWaiters.length) lookupWaiters.push(function () { message.textContent = ''; submit(); });
+        return;
+      }
+      // 帶著這一頁「會送到」寫的那一家：別的分頁改了選擇時，服務不送，請使用者確認（和輪次同一種做法）
+      var payload = withRound({ question: question, provider: aiState.selected });
+      if (opts.thread) payload.thread = opts.thread.id; else payload.target = opts.target;
+      if (files.length) payload.files = files.slice();
+      busy = true;
+      var host = opts.host || wrap;
+      var node = opts.thread ? opts.container : h('div', { class: 'ai-thread', 'data-for': aiKey(opts.target) });
+      if (!opts.thread) {
+        if (opts.place) opts.place(node);
+        else if (opts.stay) host.before(node);
+        else host.after(node);
+      }
+      host.hidden = true;
+      startAsk(node, payload, opts.thread || null, question, {
+        // 服務收下並送出了：新的問題收掉輸入框（整個 PR 的區塊留著、清空）
+        started: function () {
+          busy = false;
+          if (opts.onStarted) opts.onStarted();
+          if (opts.draftKey) { delete aiOpen[opts.draftKey]; delete aiDrafts[opts.draftKey]; }
+          files = [];
+          if (opts.stay) {
+            text = '';
+            if (opts.onInput) opts.onInput('');
+            host.hidden = false;
+            // 送出得比「會附上什麼」回來還快時，那個回應會被丟掉：整個重設，下次點進輸入框再整理
+            preview = { key: null, manifest: null, history: null, loading: false, error: '', stale: false };
+            draw();
+          } else {
+            host.remove();
+          }
+        },
+        // 送出之前就被擋下（例如還沒選供應者、舊分頁、同時問太多）：把輸入框拿回來，說明原因
+        failed: function (error) {
+          busy = false;
+          if (!opts.thread) { var zone = node.parentNode; node.remove(); dropEmptyZone(zone); }
+          host.hidden = false;
+          text = question;
+          draw(error);
+        }
+      });
+    }
+    lookupWatchers.push(afterLookup);
+    // 設定改了（選了別家、連接了一家）：重畫，「會附上什麼」依新的上限重新整理
+    aiWatchers.push(function () {
+      if (!wrap.isConnected && wrap.childNodes.length) return false;
+      if (busy) return true;
+      if (area) text = area.value;
+      draw();
+      return true;
+    });
+    draw();
+    return wrap;
+  }
+
+  // 送出一個問題並顯示回答。node 是這一串的節點（追問時是既有的那一串）；hooks.started／failed 見 askBox
+  function startAsk(node, payload, thread, question, hooks) {
+    var choice = (aiState.providers || []).filter(function (p) { return p.id === aiState.selected; })[0] || {};
+    // files：這一次另外附上的檔案，回答進行中問題底下就寫「另外附上：…」，不用等回答完
+    var turn = { question: question, answer: '', status: 'running', provider_name: choice.name || '', model: choice.model || '',
+      at: new Date().toISOString(), files: (payload.files || []).slice() };
+    var run = { node: node, id: thread ? thread.id : null, kind: (payload.target || {}).kind || '', stop: null };
+    var refs = {};
+    if (thread) {
+      // 追問：這一串展開來看；收成一行時的狀態寫「回答中…」
+      aiFresh[thread.id] = true;
+      setAiFold(thread.id, true);
+      fillAiThread(node, thread, false);
+      var status = node.querySelector(':scope > .ai-head .st');
+      if (status) status.textContent = PageLogic.threadStatus({ turns: thread.turns.concat([turn]) });
+    } else {
+      node.textContent = '';
+      node.classList.remove('folded');
+      node.append(aiHead({ id: null, target: payload.target, turns: [turn] }, node), h('div', { class: 'ai-body' }));
+    }
+    var body = node.querySelector(':scope > .ai-body');
+    body.append(aiQuestion(turn, !thread, ''), aiAnswer(turn, refs));
+    var stopButton = h('button', { class: 'link plain', text: '停止' });
+    refs.tools.append(stopButton);
+    if (run.id) aiRunning[run.id] = run;
+    var started = false, saved = null, failure = null, painting = false;
+    function paint() {
+      painting = false;
+      refs.body.textContent = '';
+      if (turn.answer) refs.body.append(richText(turn.answer));
+      setNote(refs.note, PageLogic.turnNote(turn));
+    }
+    stopButton.addEventListener('click', function () {
+      stopButton.disabled = true;
+      setNote(refs.note, '停止中…');
+      if (run.id) api('/api/ai/stop', { thread: run.id }).then(function (res) { if (!res.ok) run.stop(); });
+      else run.stop();
+    });
+    run.stop = streamAsk(payload, function (event) {
+      if (event.type === 'accepted') {
+        run.id = event.thread;
+        aiRunning[run.id] = run;
+        aiFresh[run.id] = true;
+        node.id = 'ai-' + run.id;
+      } else if (event.type === 'start') {
+        started = true;
+        upsertThread(event.thread);
+        hooks.started();
+      } else if (event.type === 'text') {
+        turn.answer += event.text || '';
+        if (!painting) { painting = true; (window.requestAnimationFrame || setTimeout)(paint); }
+      } else if (event.type === 'done') {
+        turn.status = 'done';
+        turn.stop_reason = event.stop_reason;
+        turn.stop_label = event.stop_label;
+      } else if (event.type === 'error') {
+        failure = event;
+        turn.status = event.cause === 'cancelled' ? 'cancelled' : 'error';
+        turn.error = event;
+      } else if (event.type === 'saved') {
+        saved = event.thread;
+      } else if (event.type === 'end') {
+        if (run.id && aiRunning[run.id] === run) delete aiRunning[run.id];
+        if (!started) {
+          // 送出之前就停了：這一串沒有新增任何一輪，把輸入框拿回來。服務附上了最新的設定（例如別的分頁換了一家）就先更新
+          if (failure && failure.ai) setAiState(failure.ai);
+          if (thread) fillAiThread(node, thread, false);
+          hooks.failed(failure || { cause: 'server', message: '沒有完成，請再試一次。' });
+          return;
+        }
+        if (saved) {
+          upsertThread(saved);
+          if (node.isConnected) fillAiThread(node, saved, true);
+          else applyLive(live, null);
+          return;
+        }
+        // 送出之後和服務的連線斷了：回答可能已經存下來，重新讀一次
+        paint();
+        fillAiProblem(refs.tail, failure);
+        stopButton.remove();
+        readLive(5000).then(function (res) { if (res && res.ok && res.live) applyLive(res.live, node.isConnected ? node : null); });
+      }
+    });
+  }
+
+  // 追問（question 有給時先帶入：出錯之後的「再問一次」）。restore：頁面重畫後放回去（不搶焦點）
+  function followUp(thread, node, restore, question) {
+    var key = 'follow:' + thread.id;
+    var next = node.nextElementSibling;
+    if (next && next.getAttribute('data-follow') === thread.id) {
+      var open = next.querySelector('textarea');
+      if (open && !restore) open.focus();
+      return;
+    }
+    aiOpen[key] = true;
+    if (!restore) setAiFold(thread.id, true);
+    var host = h('div', { class: 'titem new ai', 'data-follow': thread.id });
+    fillAiThread(node, thread, false);
+    host.append(askBox({
+      thread: thread, container: node, host: host, draftKey: key, question: question,
+      onCancel: function () {
+        delete aiOpen[key]; delete aiDrafts[key];
+        host.remove();
+        fillAiThread(node, aiById[thread.id] || thread, true);
       }
     }));
-    threadRow.querySelector('.thread').append(item);
-    item.querySelector('textarea').focus();
+    node.after(host);
+    var area = host.querySelector('textarea');
+    if (area && !restore) area.focus();
+  }
+
+  // 問整個檔案（檔案標題列的「問 AI」）：輸入框與問答放在檔案內容的最上面。restore：頁面重畫後放回去（不搶焦點）
+  function askAboutFile(file, view, restore) {
+    var key = 'file:' + file.path;
+    if (!view.isOpen()) view.setOpen(true);
+    var body = view.section.querySelector('.file-body');
+    if (!body) return;
+    var holder = body.querySelector(':scope > .file-ask');
+    if (!holder) { holder = h('div', { class: 'file-ask' }, h('div', { class: 'thread' })); body.prepend(holder); }
+    var zone = aiZoneIn(holder.querySelector('.thread'), true);
+    var boxes = zone.querySelectorAll('.titem.new');
+    for (var i = 0; i < boxes.length; i += 1) {
+      if (boxes[i].getAttribute('data-for') === key) {
+        var existing = boxes[i].querySelector('textarea');
+        if (existing && !restore) { existing.focus(); boxes[i].scrollIntoView({ block: 'center', behavior: SCROLL }); }
+        return;
+      }
+    }
+    aiOpen[key] = true;
+    var host = h('div', { class: 'titem new ai', 'data-for': key });
+    host.append(askBox({
+      target: { kind: 'file', path: file.path }, host: host, draftKey: key,
+      onCancel: function () {
+        delete aiOpen[key]; delete aiDrafts[key];
+        var parent = host.parentNode;
+        host.remove();
+        dropEmptyZone(parent);
+        if (!holder.querySelector('.ai-zone')) holder.remove();
+      }
+    }));
+    zone.append(host);
+    var area = host.querySelector('textarea');
+    if (area && !restore) { area.focus(); host.scrollIntoView({ block: 'center', behavior: SCROLL }); }
+  }
+
+  // 「請 AI 再確認」：輸入框放進這一行最後面的淡底區（不插在意見和別人的留言中間）。
+  // from：意見的按鈕或意見本身；restore：頁面重畫後放回去（不搶焦點）
+  function askAboutFinding(finding, from, restore) {
+    var key = 'finding:' + finding.id;
+    var container = from.closest('.thread');
+    if (!container) return;
+    var zone = aiZoneIn(container, true);
+    var boxes = zone.querySelectorAll('.titem.new');
+    for (var i = 0; i < boxes.length; i += 1) {
+      if (boxes[i].getAttribute('data-for') === key) {
+        var existing = boxes[i].querySelector('textarea');
+        if (existing && !restore) existing.focus();
+        return;
+      }
+    }
+    aiOpen[key] = true;
+    var host = h('div', { class: 'titem new ai', 'data-for': key });
+    host.append(askBox({
+      target: { kind: 'finding', id: finding.id, title: finding.title || '' }, host: host, draftKey: key,
+      question: '這則意見成立嗎？',
+      onCancel: function () { delete aiOpen[key]; delete aiDrafts[key]; var parent = host.parentNode; host.remove(); dropEmptyZone(parent); }
+    }));
+    zone.append(host);
+    var area = host.querySelector('textarea');
+    if (area && !restore) { area.focus(); area.setSelectionRange(area.value.length, area.value.length); }
+  }
+
+  // 那一行在不在目前的 diff 裡（轉成留言時，要掛在 Gitea 接受的行上）
+  function diffHas(path, side, line) {
+    var file = filesByPath[path];
+    return !!file && file.hunks.some(function (hunk) {
+      return hunk.lines.some(function (item) { return side === 'old' ? item.t === 'del' && item.old === line : item.t !== 'del' && item['new'] === line; });
+    });
+  }
+  // 把最後一個回答帶進留言的輸入框：使用者改寫後才加入待送出；回答不會自己變成留言
+  function convertToComment(thread) {
+    var answer = PageLogic.lastAnswer(thread);
+    if (!answer) return;
+    var target = thread.target || {};
+    var finding = target.kind === 'finding' ? findings.filter(function (item) { return item.id === target.id; })[0] || null : null;
+    var place = PageLogic.commentPlace(thread, finding, function (side, line) {
+      return diffHas(target.kind === 'lines' ? target.path : (finding && finding.path) || '', side, line);
+    });
+    if (place.kind === 'line') {
+      var view = fileViews[place.path];
+      if (view) {
+        if (view.section.hidden) { filters.findings = false; filters.changed = false; applyFilters(); }
+        view.section.classList.add('all-hunks');
+        view.setOpen(true);
+        var selector = place.side === 'old'
+          ? 'tr[data-kind="del"][data-old="' + place.line + '"]'
+          : 'tr[data-kind]:not([data-kind="del"])[data-new="' + place.line + '"]';
+        var row = view.section.querySelector('table.diff ' + selector);
+        if (row) {
+          openEditor(row, place.path, place.side, place.line, null, { value: answer, aiThread: thread.id });
+          var box = row.nextSibling && row.nextSibling.querySelector('.titem.new');
+          if (box) box.scrollIntoView({ block: 'center', behavior: SCROLL });
+          return;
+        }
+      }
+    }
+    overallPending = { text: answer, aiThread: thread.id, path: place.path || '' };
+    renderLiveZones();
+    var card = document.getElementById('overall-drafts');
+    if (card) {
+      card.scrollIntoView({ block: 'center', behavior: SCROLL });
+      var area = card.querySelector('textarea');
+      if (area) area.focus();
+    }
+  }
+
+  // 「問 AI」區塊：針對整個 PR 問，另外放已經不在這一輪的問答。問過的在淡底區，下面一直有問新問題的輸入框
+  var prAskText = '';
+  function aiPrCard() {
+    var nodes = aiGeneral.map(aiThreadView);
+    Object.keys(aiRunning).forEach(function (id) {
+      if (aiRunning[id].kind === 'pr' && !aiById[id]) nodes.push(aiRunning[id].node);
+    });
+    var holder = h('div', { class: 'thread' });
+    var zone = nodes.length ? h('div', { class: 'ai-zone' }, nodes) : null;
+    var host = h('div', { class: 'titem new ai' });
+    host.append(askBox({
+      target: { kind: 'pr' }, host: host, stay: true, lazy: true, question: prAskText,
+      placeholder: nodes.length ? '問新的問題…' : '想問 AI 什麼？',
+      onInput: function (value) { prAskText = value; },
+      place: function (node) {
+        var current = holder.querySelector(':scope > .ai-zone');
+        if (!current) { current = h('div', { class: 'ai-zone' }); holder.insertBefore(current, host); }
+        current.append(node);
+      }
+    }));
+    appendChildren(holder, [zone, host]);
+    return h('div', { class: 'card', id: 'ask-ai' }, [
+      h('h2', { text: '問 AI' }),
+      h('div', null, [
+        h('p', { class: 'draft-note', text: '針對整個 PR 問。回答只有你看得到，不會送到 Gitea。' }),
+        h('p', { class: 'draft-note', text: '要問某一行，點那一行的行號。' }),
+        h('p', { class: 'draft-note', text: '要問某一則 AI 意見，按意見旁的「請 AI 再確認」。' })
+      ]),
+      holder
+    ]);
   }
 
   function noteCard(note) {
@@ -852,9 +2448,9 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
       var present = item.side === 'old' ? presentOld : presentNew;
       var target = item.end_line && present[item.end_line] ? item.end_line : item.line;
       var key = item.side + ':' + target;
-      var slot = attach[key] = attach[key] || { comments: [], notes: [], findings: [], drafts: [] };
+      var slot = attach[key] = attach[key] || { comments: [], notes: [], findings: [], drafts: [], ai: [] };
       slot[kind].push(item);
-      if (kind === 'comments' || kind === 'drafts') return;
+      if (kind === 'comments' || kind === 'drafts' || kind === 'ai') return;
       var mark = kind === 'notes' ? 'note' : item.severity;
       for (var n = item.line; n <= target; n += 1) {
         var markKey = item.side + ':' + n;
@@ -866,6 +2462,10 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
     (commentsByPath[file.path] || []).forEach(function (comment) { place(comment, 'comments'); });
     (draftsByPath[file.path] || []).forEach(function (draft) {
       if (draft.valid) place({ anchor: 'line', side: draft.side, line: draft.line, draft: draft }, 'drafts');
+    });
+    if (aiOn) (aiByPath[file.path] || []).forEach(function (thread) {
+      var target = thread.target;
+      place({ anchor: 'line', side: target.side, line: target.line, end_line: target.end_line, thread: thread }, 'ai');
     });
 
     var body = h('tbody');
@@ -908,21 +2508,25 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
         }
         inRun = !!fresh;
         if (line.t !== 'del') delStart = null;
-        var rowComments = [], rowNotes = [], rowFindings = [], rowDrafts = [];
+        var rowComments = [], rowNotes = [], rowFindings = [], rowDrafts = [], rowAi = [];
         [line.t !== 'del' && onNew, line.t !== 'add' && onOld].forEach(function (key) {
           if (!key || !attach[key]) return;
           rowComments = rowComments.concat(attach[key].comments);
           rowNotes = rowNotes.concat(attach[key].notes);
           rowFindings = rowFindings.concat(attach[key].findings);
           rowDrafts = rowDrafts.concat(attach[key].drafts);
+          rowAi = rowAi.concat(attach[key].ai);
         });
-        if (rowComments.length || rowNotes.length || rowFindings.length || rowDrafts.length) {
-          var onlyNotes = !rowComments.length && !rowFindings.length && !rowDrafts.length;
-          // 順序：導讀 → AI 的意見 → 大家的留言 → 自己還沒送出的 → 可以做的事（回覆、解決討論）
+        if (rowComments.length || rowNotes.length || rowFindings.length || rowDrafts.length || rowAi.length) {
+          var onlyNotes = !rowComments.length && !rowFindings.length && !rowDrafts.length && !rowAi.length;
+          // 順序：導讀 → AI 的意見 → 大家的留言 → 可以做的事（回覆、解決討論）→ 自己還沒送出的 → 自己問 AI 的（淡底區，只有自己看得到）。
+          // 公開的討論連在一起，自己的東西一律放在最後
+          var rowThreads = rowAi.map(function (item) { return item.thread; }).concat(findingThreads(rowFindings));
           body.append(h('tr', { class: 'note-row' + rest + (onlyNotes ? ' only-notes' : '') }, h('td', { colspan: '3' },
             h('div', { class: 'thread' }, rowNotes.map(noteCard).concat(rowFindings.map(findingCard),
-              rowComments.map(commentCard), rowDrafts.map(function (item) { return draftCard(item.draft); }),
-              [threadActions(rowComments, { row: codeRow, path: file.path })])))));
+              rowComments.map(commentCard), [threadActions(rowComments, { row: codeRow, path: file.path })],
+              rowDrafts.map(function (item) { return draftCard(item.draft); }),
+              rowThreads.length ? [aiZoneNode(rowThreads)] : [])))));
         }
       });
     });
@@ -938,7 +2542,27 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
         if (!row || !row.getAttribute('data-kind')) return;
         var side = row.getAttribute('data-kind') === 'del' ? 'old' : 'new';
         var number = Number(row.getAttribute(side === 'old' ? 'data-old' : 'data-new'));
-        if (number) openEditor(row, file.path, side, number);
+        if (!number) return;
+        // 按住 Shift 再點同一個檔案的另一個行號：從上一次點的那一行到這一行，問這一段
+        if (ev.shiftKey && aiOn && lineAnchor && lineAnchor.path === file.path) {
+          if (window.getSelection) window.getSelection().removeAllRanges();  // Shift 點擊會順便選取文字
+          var range = PageLogic.lineRange(lineAnchor, { side: side, line: number }, MAX_LINE_SPAN);
+          if (range.error) { window.alert(range.error); return; }
+          // 上一次點的那一行開著的輸入框：打到一半的字帶過來，那個框收掉
+          var carry = '';
+          var boxes = table.querySelectorAll('.titem.new[data-line-box]');
+          for (var i = 0; i < boxes.length; i += 1) {
+            if (boxes[i].getAttribute('data-line-box') !== lineAnchor.side + ':' + lineAnchor.line) continue;
+            var typed = boxes[i].querySelector('textarea');
+            carry = typed ? typed.value : '';
+            if (boxes[i].closeBox) boxes[i].closeBox(); else boxes[i].remove();
+          }
+          var endRow = table.querySelector(rowSelector(range.side, range.end_line));
+          if (endRow) openEditor(endRow, file.path, range.side, range.end_line, null, { mode: 'ask', range: range, carry: carry });
+          return;
+        }
+        lineAnchor = { path: file.path, side: side, line: number };
+        openEditor(row, file.path, side, number);
       });
     }
     return table;
@@ -981,6 +2605,7 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
         severityPills(list),
         file.skipped_reason ? null : h('span', { class: 'stat add', text: '+' + file.additions }),
         file.skipped_reason ? null : h('span', { class: 'stat del', text: '−' + file.deletions }),
+        aiOn ? h('button', { class: 'link ask-file', type: 'button', text: '問 AI', title: '問 AI 這整個檔案', on: { click: function () { askAboutFile(file, view); } } }) : null,
         prUrl ? h('a', { class: 'ext', href: prUrl.replace(/\/+$/, '') + '/files#diff-' + file.anchor, target: '_blank', rel: 'noopener noreferrer', text: 'Gitea', title: '在 Gitea 開啟這個檔案的 diff' }) : null
       ]),
       h('label', null, [checkbox, '已看'])
@@ -992,8 +2617,9 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
       hintPlaced = true;
       hintNode = h('div', { class: 'hint-row' }, [
         h('span', { class: 'grow' }, [
-          '想對某一行說話？點那一行的行號就能留言；游標移到那一行上，行號旁會出現 ',
-          h('span', { class: 'plus', 'aria-hidden': 'true', text: '+' }), '。'
+          (aiOn ? '想對某一行留言或問 AI？點那一行的行號；' : '想對某一行說話？點那一行的行號就能留言；') + '游標移到那一行上，行號旁會出現 ',
+          h('span', { class: 'plus', 'aria-hidden': 'true', text: '+' }), '。',
+          aiOn ? '按住 Shift 再點另一個行號，可以問 AI 一段。' : null
         ]),
         h('button', { text: '知道了', on: { click: function () {
           hintsSeen['line-comment'] = true;
@@ -1012,8 +2638,22 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
       if (file.sensitive_markers && file.sensitive_markers.length) {
         bodyNode.append(h('div', { class: 'file-note warn', text: '偵測到疑似敏感字樣：' + file.sensitive_markers.join('、') }));
       }
+      // 問整個檔案的問答放在最上面；開著的輸入框（頁面重畫前打到一半的）也放回去
+      var wholeAi = aiOn ? aiWholeFile[file.path] || [] : [];
+      if (wholeAi.length) bodyNode.append(h('div', { class: 'file-ask' }, h('div', { class: 'thread' }, aiZoneNode(wholeAi))));
+      if (aiOn && aiOpen['file:' + file.path]) {
+        Promise.resolve().then(function () { if (bodyNode.isConnected) askAboutFile(file, view, true); });
+      }
       var staleDrafts = (draftsByPath[file.path] || []).filter(function (draft) { return !draft.valid; });
       if (staleDrafts.length) bodyNode.append(h('div', { class: 'file-talk' }, h('div', { class: 'thread' }, staleDrafts.map(draftCard))));
+      // 問 AI 時的那一行已經改了：問答照樣留著，放在檔案的最上面（和既有留言「那一行已經改了」的做法一樣）
+      var movedAi = aiOn ? aiFileLevel[file.path] || [] : [];
+      if (movedAi.length) {
+        bodyNode.append(h('div', { class: 'old-comments-open' }, [
+          h('span', { class: 'tlabel', text: '你問 AI 的那一行已經改了（' + movedAi.length + ' 串）' }),
+          h('div', { class: 'thread' }, aiZoneNode(movedAi))
+        ]));
+      }
       var oldComments = (commentsByPath[file.path] || []).filter(function (comment) { return comment.anchor !== 'line'; });
       if (oldComments.length) {
         // 同一行上的留言排在一起，後面接「解決討論」；那一行已經變動，沒有地方可以接著回覆。
@@ -1043,7 +2683,7 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
       var fileNotesList = notes.filter(function (note) { return note.anchor === 'file'; });
       if (fileNotesList.length) bodyNode.append(h('div', { class: 'file-annots' }, h('div', { class: 'thread' }, fileNotesList.map(noteCard))));
       var fileLevel = list.filter(function (finding) { return finding.anchor === 'file'; });
-      if (fileLevel.length) bodyNode.append(h('div', { class: 'file-findings' }, h('div', { class: 'thread' }, fileLevel.map(findingCard))));
+      if (fileLevel.length) bodyNode.append(h('div', { class: 'file-findings' }, h('div', { class: 'thread' }, findingsWithAi(fileLevel))));
       if (file.hunks.length) {
         var table = buildDiff(file, list, notes, roundNew);
         bodyNode.append(table);
@@ -1081,6 +2721,13 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
         list.map(function (f) { var d = decisionFor(f); return [d ? d.status : '', !!draftByFinding[f.id]]; })
       ]);
     }
+    // 問 AI 的那一部分另外算：問答在畫面上已經就地更新時（回答開始、回答完），只把它標成已同步，
+    // 不重畫整個檔案，免得清掉同一個檔案裡打到一半的留言（獨立複查第 3 則）
+    function aiPart() {
+      var threads = (aiByPath[file.path] || []).concat(aiFileLevel[file.path] || [], aiWholeFile[file.path] || []);
+      list.forEach(function (f) { threads = threads.concat(aiByFinding[f.id] || []); });
+      return JSON.stringify(threads.map(aiSignature));
+    }
     function syncTalk() {
       var count = (commentsByPath[file.path] || []).length;
       var pending = (draftsByPath[file.path] || []).length;
@@ -1090,15 +2737,18 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
     // 留言、草稿或忽略的狀態有變時重畫這個檔案；沒變的檔案不動。
     view.rerender = function () {
       syncTalk();
-      var signature = liveSignature();
-      if (signature === view.liveSignature) return;
+      var signature = liveSignature(), ai = aiPart();
+      if (signature === view.liveSignature && ai === view.aiSignature) return;
       view.liveSignature = signature;
+      view.aiSignature = ai;
       if (!view.rendered) return;
       bodyNode.textContent = '';
       view.rendered = false;
       if (view.isOpen()) renderBody();
     };
     view.liveSignature = liveSignature();
+    view.aiSignature = aiPart();
+    view.markAiSynced = function () { view.aiSignature = aiPart(); };
     syncTalk();
     view.section = section;
     view.head = head;
@@ -1147,6 +2797,7 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
       moved.length ? h('button', { class: 'link strong', text: '看這 ' + moved.length + ' 則', on: { click: function () { goToComment(moved[0]); } } }) : null
     ]);
   }
+  var staleZone = h('div', { id: 'stale-zone' });
   var connectZone = h('div', { id: 'connect-zone' });
   var talkZone = h('div', { id: 'talk-zone' });
   var liveUi = null;
@@ -1156,6 +2807,28 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
     window.alert((res && res.message) || '沒有完成，請再試一次。');
     if (res && res.live) applyLive(res.live, anchorNode);  // 沒有完成時服務也可能回報最新的狀態
   }
+  // 自動讀取（回到分頁、按「送出 review」）用的更新：只更新頂列、PR 狀態與過期的說明，
+  // 不重畫留言區與檔案，免得清掉還沒加入的留言、貼到一半的 token 或開著的輸入框。
+  function applyLiveQuiet(next) {
+    live = next;
+    viewedMap = live.viewed;
+    indexLive();
+    if (aiOn) setAiState(live.ai);
+    syncStaleNotice();
+    refreshLiveChrome();
+  }
+  // 舊分頁：分頁開著的期間已經準備好新的一輪。送出與合併都不能按，重新整理就會看到新的一輪
+  function syncStaleNotice() {
+    staleZone.textContent = '';
+    if (!pageIsStale()) return;
+    staleZone.append(h('div', { class: 'card banner', id: 'stale-banner' }, [
+      h('p', { class: 'prose', text: '這一頁是第 ' + shownRound.number + ' 輪，已經有新的一輪了。' }),
+      h('p', { class: 'prose', text: '這一頁不能送出、不能合併，也不能問 AI。' }),
+      h('p', { class: 'prose', text: '重新整理之後，已經加入待送出的留言與問 AI 的問答都還在。' }),
+      h('p', { class: 'prose', text: '輸入框裡還沒加入的字不會留著，要的話先複製起來。' }),
+      h('p', { class: 'prose', style: 'margin-top: 8px' }, [h('button', { text: '重新整理，看新的一輪', on: { click: function () { window.location.reload(); } } })])
+    ]));
+  }
   function applyLive(next, anchorNode) {
     // 重畫時把畫面釘在使用者剛才操作的那個檔案上。
     var section = anchorNode && anchorNode.closest ? anchorNode.closest('section.file') : null;
@@ -1164,26 +2837,35 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
       live = next;
       viewedMap = live.viewed;
       indexLive();
+      if (aiOn) setAiState(live.ai);
       Object.keys(fileViews).forEach(function (path) { fileViews[path].rerender(); });
       renderGeneralFindings();
       renderLiveZones();
+      syncStaleNotice();
       refreshLiveChrome();
     });
   }
   function renderGeneralFindings() {
     generalBox.textContent = '';
     var general = findings.filter(function (finding) { return finding.anchor === 'general'; });
-    if (general.length) generalBox.append(h('div', { class: 'card' }, [h('h2', { text: '整體意見' }), h('div', { class: 'thread' }, general.map(findingCard))]));
+    if (general.length) generalBox.append(h('div', { class: 'card' }, [h('h2', { text: '整體意見' }), h('div', { class: 'thread' }, findingsWithAi(general))]));
   }
+  var stateTag = h('span', { class: 'tag strong', hidden: true });
   function refreshLiveChrome() {
     if (!live || !liveUi) return;
+    if (live.pr && live.pr.state) {
+      stateTag.textContent = PR_STATE[live.pr.state] || '';
+      stateTag.hidden = !PR_STATE[live.pr.state];
+    }
     var ready = live.connection.ok && live.connection.has_token;
+    var stale = pageIsStale();
     liveUi.conn.textContent = ready ? '已連接' + (live.connection.user ? '：' + live.connection.user : '') : '連接 Gitea';
     liveUi.conn.className = 'conn' + (ready ? '' : ' off');
     liveUi.conn.title = ready && live.connection.version ? 'Gitea ' + live.connection.version : '';
     liveUi.submit.textContent = '送出 review（' + live.drafts.length + '）';
-    liveUi.submit.disabled = !ready;
-    liveUi.submit.title = ready ? '' : '先在頁面最上方連接 Gitea';
+    liveUi.submit.disabled = !ready || stale;
+    liveUi.reload.hidden = !stale;
+    liveUi.submit.title = stale ? '這一頁不是最新的一輪，請重新整理' : ready ? '' : '先在頁面最上方連接 Gitea';
   }
 
   function connectCard() {
@@ -1225,20 +2907,38 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
       ])
     ]);
   }
+  // 問 AI 的回答轉成整體留言時帶入的內容：{ text, aiThread, path }。畫面重畫時留著，直到加入待送出或按「不用了」
+  var overallPending = null;
+  var overallTyped = '';
   function overallDraftsCard() {
     var overall = live.drafts.filter(function (draft) { return draft.line == null; });
+    var pending = overallPending;
+    var box = composer({
+      label: '整體留言', placeholder: '針對整個 PR 的留言…', verb: '加入', submitLabel: '加入待送出',
+      value: pending ? pending.text : overallTyped, rows: pending ? 8 : 2,
+      onSubmit: function (text, fail) {
+        var draft = { path: pending ? pending.path : '', line: null, body: text };
+        if (pending) draft.ai_thread = pending.aiThread;
+        api('/api/draft', draft).then(function (res) {
+          if (res.ok) { overallPending = null; overallTyped = ''; applyResult(res, card); } else fail(res.message || '沒有儲存');
+        });
+      }
+    });
+    box.querySelector('textarea').addEventListener('input', function (ev) {
+      if (pending) pending.text = ev.target.value; else overallTyped = ev.target.value;
+    });
     var card = h('div', { class: 'card', id: 'overall-drafts' }, [
       h('h2', { text: '我要留的話' }),
       h('p', { class: 'draft-note', text: '要針對某一行留言，直接點 diff 裡的行號。寫在這裡的會放進 review 的整體說明。全部寫完後按右上角的「送出 review」。' }),
       h('div', { class: 'thread' }, overall.map(draftCard).concat([
-        h('div', { class: 'titem new' }, composer({
-          label: '整體留言', placeholder: '針對整個 PR 的留言…', verb: '加入', submitLabel: '加入待送出',
-          onSubmit: function (text, fail) {
-            api('/api/draft', { path: '', line: null, body: text }).then(function (res) {
-              if (res.ok) applyResult(res, card); else fail(res.message || '沒有儲存');
-            });
-          }
-        }))
+        h('div', { class: 'titem new' }, [
+          pending ? h('div', { class: 'tmeta' }, [
+            h('span', { text: '由問 AI 的回答改寫' + (pending.path ? '（關於 ' + pending.path + '）' : '') + '：改好再加入待送出。送出時結尾會加上「AI 輔助審查」。' }),
+            h('span', { class: 'spacer' }),
+            h('button', { class: 'link plain', text: '不用了', on: { click: function () { overallPending = null; renderLiveZones(); } } })
+          ]) : null,
+          box
+        ])
       ]))
     ]);
     return card;
@@ -1301,14 +3001,93 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
     talkZone.textContent = '';
     if (!live) return;
     if (!live.connection.ok || !live.connection.has_token) connectZone.append(connectCard());
-    if (live.head_moved) {
+    if (live.head_moved && !pageIsStale()) {
       connectZone.append(h('div', { class: 'card banner', text: '作者在你打開這個頁面之後推了新的 commit。回到對話再說一次「review 這個 PR」，就會進入下一輪。' }));
     }
+    if (aiOn) talkZone.append(aiPrCard());
     talkZone.append(overallDraftsCard());
     var comments = commentsCard();
     if (comments) talkZone.append(comments);
   }
 
+  // ---- 送出 review ----------------------------------------------------------------------------
+  var REVIEW_WORD = { COMMENT: '只留言', APPROVED: '核准', REQUEST_CHANGES: '要求修改' };
+  // 合併方式：選單上用白話寫出差別。{base} 換成目標分支。
+  var MERGE_STYLE = {
+    merge: '合併 commit：保留每個 commit，另外多一個合併 commit',
+    rebase: 'rebase：把每個 commit 依序接到 {base} 後面，不多出合併 commit',
+    'rebase-merge': 'rebase 再合併：先依序接上，再多一個合併 commit',
+    squash: 'squash：所有 commit 壓成一個，再接到 {base} 後面',
+    'fast-forward-only': '只快轉：{base} 沒有新 commit 時直接前移，不產生新的 commit'
+  };
+  var CHECK_WORD = { success: '通過', failure: '失敗', pending: '進行中', warning: '有警告' };
+
+  // 按下右上角的「送出 review」：先向服務讀一次最新狀態，預設結論要以 Gitea 現在的狀態為準
+  // （頁面開著的期間 PR 可能被合併或關閉）。讀不到就用頁面上已經有的資料。
+  function startSubmit() {
+    liveUi.submit.disabled = true;
+    readLive(5000, true).then(function (res) {
+      if (res && res.ok && res.live) applyLiveQuiet(res.live);
+      refreshLiveChrome();
+      // 舊分頁不打開送出視窗：上方的說明會請使用者重新整理
+      if (pageIsStale()) { scrollToNode(staleZone); return; }
+      openSubmitDialog();
+    });
+  }
+
+  // 送出視窗要的 PR 狀態：以服務即時讀到的為準，讀不到時用準備時記下的資料
+  function verdictInput() {
+    var pr = live.pr || {};
+    var user = live.connection.user || '';
+    var author = pr.author || data.pr.author || '';
+    var own = live.pr ? (pr.own === true || pr.own === false ? pr.own : null)
+      : (user && author ? user.toLowerCase() === author.toLowerCase() : null);
+    return { own: own, state: pr.state || data.pr.state || 'open', closedBlocked: pr.closed_review_blocked === true };
+  }
+
+  // 還沒處理的 AI 意見：沒有忽略、沒有採用成留言、也還沒送出的（和意見卡片上的「待處理」同一套判斷）
+  function openFindings() {
+    return findings.filter(function (finding) {
+      var decision = decisionFor(finding);
+      return !(decision && (decision.status === 'ignored' || decision.status === 'sent')) && !draftByFinding[finding.id];
+    });
+  }
+  // 送出與合併之前要知道的兩件事：還沒處理的意見、已看幾檔。onLeave 有給時才放「看第一則」「回去看」（會關掉視窗）
+  function statusFacts(onLeave, withViewed) {
+    var open = openFindings();
+    var order = { P0: 0, P1: 1, P2: 2 };
+    var first = open.slice().sort(function (a, b) { return order[a.severity] - order[b.severity]; })[0];
+    var rows = [];
+    if (open.length || withViewed) {
+      rows.push(h('dt', { text: '還沒處理的意見' }), h('dd', null, open.length ? severityPills(open).concat(onLeave && first ? [
+        h('a', { href: '#finding-' + first.id, text: '看第一則', on: { click: function (ev) { ev.preventDefault(); onLeave(); goToFinding(first); } } })
+      ] : []) : '沒有'));
+    }
+    if (withViewed) {
+      var total = data.files.length;
+      var done = data.files.filter(isViewed).length;
+      var next = data.files.filter(function (file) { return !isViewed(file); })[0];
+      rows.push(h('dt', { text: '已看' }), h('dd', null, [
+        h('span', { text: done + ' / ' + total + ' 檔' }),
+        onLeave && next && fileViews[next.path] ? h('a', { href: '#', text: '回去看', on: { click: function (ev) {
+          ev.preventDefault();
+          onLeave();
+          var view = fileViews[next.path];
+          if (view.section.offsetParent === null) { filters.findings = false; filters.changed = false; applyFilters(); }
+          scrollToNode(view.section);
+        } } }) : null
+      ]));
+    }
+    return rows.length ? h('dl', { class: 'facts' }, rows) : null;
+  }
+  // 送出清單的位置：檔名太長時留後面（行號在後面），前面用「…」
+  function shortWhere(item) {
+    var label = whereLabel(item);
+    return label.length > 20 ? '…' + label.slice(-19) : label;
+  }
+
+  // 送出視窗裡自己打的整體說明：關掉視窗（例如按「看第一則」回去看）之後留著，下次打開放回去；送出成功才清掉
+  var submitSummary = '';
   function openSubmitDialog() {
     var old = document.getElementById('submit-dialog');
     if (old) old.remove();
@@ -1317,19 +3096,34 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
     var skipped = live.drafts.filter(function (draft) { return draft.line != null && !draft.valid; });
     var count = inline.length + overall.length;
     var summary = h('textarea', { id: 'review-summary', rows: '2', placeholder: '給作者的一段話…' });
+    var summaryNote = h('p', { class: 'draft-note', hidden: true, text: '這是預設的說明，可以直接改。' });
     var message = h('div', { class: 'msg' });
     var send = h('button', { class: 'primary' });
     var cancel = h('button', { class: 'link plain', text: '取消' });
     var force = false;
     var options = [
-      ['COMMENT', '只留言', '不表態，單純留下意見'],
+      ['COMMENT', '只留言', '不表態'],
       ['APPROVED', '核准', '可以合併'],
       ['REQUEST_CHANGES', '要求修改', '修改後再看一次']
     ];
-    var picked = options[0];
+    var input = verdictInput();
+    var rules = PageLogic.verdictRules(input, settings.default_event, count);
+    var picked = options.filter(function (option) { return option[0] === rules.pick; })[0] || options[0];
     var summaryLabel = h('label', { class: 'flabel', 'for': 'review-summary' });
     // Gitea 規定「要求修改」一定要有說明；寫在「我要留的話」的整體留言也算，所以有它就不用再填。
     function needsSummary() { return picked[0] === 'REQUEST_CHANGES' && !overall.length; }
+    // 選到「要求修改」又需要說明時，把設定裡的預設文字放進框裡（看得到、可以改，送出的就是框裡的內容）；規則在 PageLogic.defaultSummary
+    var autoText = null;
+    function syncDefaultSummary() {
+      var next = PageLogic.defaultSummary({
+        event: picked[0], needsSummary: needsSummary(), value: summary.value, inlineCount: inline.length,
+        template: settings.request_changes_text || '', autoText: autoText
+      });
+      summary.value = next.value;
+      autoText = next.autoText;
+      summaryNote.hidden = autoText === null || summary.value !== autoText;
+    }
+    summary.addEventListener('input', function () { summaryNote.hidden = autoText === null || summary.value !== autoText; });
     // 按鈕上直接寫出按下去會發生什麼事：哪一種結論、幾則留言。
     function labelSend() {
       send.textContent = force ? '仍然送出' : '送出：' + picked[1] + (count ? '（' + count + ' 則）' : '');
@@ -1337,51 +3131,69 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
       summary.placeholder = needsSummary() ? '要作者修改什麼？' : '給作者的一段話…';
       summary.required = needsSummary();
     }
-    var events = options.map(function (option, index) {
-      var input = h('input', { type: 'radio', name: 'review-event', value: option[0], checked: index === 0 });
-      var label = h('label', { class: index === 0 ? 'on' : '' }, [input, h('b', { text: option[1] }), h('span', { text: option[2] })]);
-      input.addEventListener('change', function () {
+    // 選項的順序不變，只改預設選哪一個；不能選的寫出原因。
+    var events = options.map(function (option) {
+      var reason = rules.blocked[option[0]];
+      var radio = h('input', { type: 'radio', name: 'review-event', value: option[0], checked: option === picked, disabled: !!reason });
+      var label = h('label', { class: (option === picked ? 'on' : '') + (reason ? ' disabled' : '') }, [
+        radio, h('b', { text: option[1] }), h('span', { text: reason || option[2] })
+      ]);
+      radio.addEventListener('change', function () {
         picked = option;
         events.forEach(function (other) { other.classList.toggle('on', other === label); });
+        syncDefaultSummary();
         labelSend();
       });
       return label;
     });
-    // 每則留言先顯示一行，點一下展開完整內容。
+    // 每則留言先顯示一行，點一下展開完整內容。由 AI 意見或問 AI 的回答來的，送出時結尾會加上「AI 輔助審查」
     function item(draft) {
       var text = h('button', { class: 'text', type: 'button', 'aria-expanded': 'false', title: '點一下看完整內容', text: draft.body });
       var row = h('li', null, [
-        h('span', { class: 'where', text: whereLabel(draft), title: draft.path || '' }),
+        h('span', { class: 'where', text: shortWhere(draft), title: draft.path ? whereLabel(draft) : '' }),
         text,
-        draft.finding ? h('span', { class: 'tag', text: 'AI 輔助審查' }) : null
+        draft.finding || draft.ai_thread ? h('span', { class: 'tag', text: 'AI 輔助審查' }) : null
       ]);
       text.addEventListener('click', function () { text.setAttribute('aria-expanded', String(row.classList.toggle('open'))); });
       return row;
     }
+    function closeDialog() {
+      // 自動帶入的說明不算自己打的；自己打或改過的才留著
+      if (summary.isConnected) submitSummary = autoText !== null && summary.value === autoText ? '' : summary.value;
+      dialog.close();
+      dialog.remove();
+    }
     var user = live.connection.user;
-    var dialog = h('dialog', { id: 'submit-dialog', 'aria-label': '送出 review' }, [
-      h('div', { class: 'dialog-body' }, [
-        h('div', null, [
-          h('h2', { text: '送出 review' }),
-          h('p', { class: 'lead', text: '會以' + (user ? ' ' + user + ' ' : '你') + '的身分出現在 PR #' + data.pr.number + ' 上，作者會收到通知。送出後要修改只能到 Gitea。' })
-        ]),
-        h('div', { class: 'field', role: 'radiogroup', 'aria-label': '結論' }, [
-          h('div', { class: 'flabel', text: '結論' }), h('div', { class: 'events' }, events)
-        ]),
-        h('div', { class: 'field' }, [
-          summaryLabel, h('div', { class: 'composer' }, summary)
-        ]),
-        count ? h('div', { class: 'field' }, [
-          h('div', { class: 'flabel', text: '會送出的留言（' + count + ' 則）' }),
-          h('ul', { class: 'send-list' }, inline.concat(overall).map(item))
-        ]) : null,
-        skipped.length ? h('p', { class: 'msg error', text: '有 ' + skipped.length + ' 則待送出的留言，所在的那一行已經不在目前的 diff 裡。這次不會送出，會繼續留著。' }) : null,
-        message
+    var body = h('div', { class: 'dialog-body' }, [
+      h('div', { class: 'dialog-head' }, [
+        h('h2', { text: '送出 review' }),
+        h('p', { class: 'lead', text: '會以' + (user ? ' ' + user + ' ' : '你') + '的身分送到 PR #' + data.pr.number + '，作者會收到通知。' }),
+        h('p', { class: 'note', text: '送出之後，要修改只能到 Gitea。' })
       ]),
-      h('div', { class: 'dialog-actions' }, [cancel, send])
+      statusFacts(closeDialog, true),
+      h('div', { class: 'field', role: 'radiogroup', 'aria-label': '結論' }, [
+        h('div', { class: 'flabel', text: '結論' }), h('div', { class: 'events' }, events),
+        h('p', { class: 'draft-note', text: PageLogic.verdictNote(input, settings.default_event, count, rules.pick) })
+      ]),
+      h('div', { class: 'field' }, [
+        summaryLabel, h('div', { class: 'composer' }, summary), summaryNote
+      ]),
+      count ? h('div', { class: 'field' }, [
+        h('div', { class: 'flabel', text: '會送出的留言（' + count + ' 則）' }),
+        h('ul', { class: 'send-list' }, inline.concat(overall).map(item))
+      ]) : null,
+      skipped.length ? h('p', { class: 'msg error', text: '有 ' + skipped.length + ' 則待送出的留言，所在的那一行已經不在目前的 diff 裡。這次不會送出，會繼續留著。' }) : null,
+      message
     ]);
+    var actions = h('div', { class: 'dialog-actions' }, [cancel, send]);
+    var dialog = h('dialog', { id: 'submit-dialog', 'aria-label': '送出 review' }, [body, actions]);
+    // 合併送出之後到結果回來之前，Esc 不關掉視窗：關掉的話合併照常進行，結果卻看不到
+    var merging = false;
+    dialog.addEventListener('cancel', function (ev) { if (merging) ev.preventDefault(); });
+    if (submitSummary) summary.value = submitSummary;
+    syncDefaultSummary();
     labelSend();
-    cancel.addEventListener('click', function () { dialog.close(); dialog.remove(); });
+    cancel.addEventListener('click', closeDialog);
     send.addEventListener('click', function () {
       var chosen = dialog.querySelector('input[name="review-event"]:checked');
       if (needsSummary() && !summary.value.trim()) {
@@ -1393,25 +3205,602 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
       send.disabled = true;
       message.className = 'msg';
       message.textContent = '送出中…';
-      api('/api/submit', { event: chosen ? chosen.value : 'COMMENT', body: summary.value, force: force }).then(function (res) {
+      api('/api/submit', withRound({ event: chosen ? chosen.value : 'COMMENT', body: summary.value, force: force })).then(function (res) {
         send.disabled = false;
         if (res.ok) {
-          message.className = 'msg good';
-          message.textContent = '已送出' + (res.sent ? '，包含 ' + res.sent + ' 則行內留言' : '') + '。';
-          if (safeUrl(res.url)) message.append(h('a', { href: res.url, target: '_blank', rel: 'noopener noreferrer', text: '在 Gitea 查看' }));
-          send.hidden = true;
-          cancel.textContent = '關閉';
+          submitSummary = '';
           applyLive(res.live, null);
+          showSubmitted(res);
           return;
         }
         message.className = 'msg error';
         message.textContent = res.message || '沒有送出。';
+        if (res.stale) send.disabled = true;  // 舊分頁：重新整理之前不能再送
         if (res.need_body) summary.focus();
         if (res.head_moved) { force = true; labelSend(); }
       });
     });
+
+    // 送出之後，同一個視窗換成結果；核准而且可以合併時，接著問要不要合併。
+    function showSubmitted(res) {
+      body.textContent = '';
+      actions.textContent = '';
+      var sent = '已送出：' + (REVIEW_WORD[res.event] || res.event) + (res.sent ? '，包含 ' + res.sent + ' 則行內留言' : '');
+      var link = safeUrl(res.url) ? h('a', { href: res.url, target: '_blank', rel: 'noopener noreferrer', text: '在 Gitea 查看' }) : null;
+      var close = h('button', { text: '關閉', on: { click: closeDialog } });
+      if (res.event === 'APPROVED' && res.merge) {
+        // 已送出縮成上面一列，主角換成合併的提問
+        body.append(h('p', { class: 'sent-bar' }, [h('b', { text: sent }), link]));
+        showMerge(res.merge, close);
+        return;
+      }
+      appendChildren(body, [h('h2', { text: sent }), link ? h('p', { class: 'lead' }, link) : null]);
+      actions.append(close);
+      close.focus();
+    }
+
+    // 合併的結果用標題的字級寫；成功用綠字。確認不了的不說成功也不說失敗
+    var MERGE_TITLE = {
+      merged: '✓ 已合併到 {base}', already_merged: '這個 PR 已經合併了', queued: '已排進合併佇列',
+      unknown: '還確認不到有沒有合併', refused: '沒有合併'
+    };
+    function showMerge(offer, close) {
+      var base = offer.base_ref;
+      var box = h('div', { class: 'merge-box' });
+      var title = h('h2', { text: offer.blocked ? '現在不能合併' : '要合併到 ' + base + ' 嗎？' });
+      box.append(h('div', { class: 'merge-head' }, [title, h('span', { class: 'branches', text: (offer.head_label || offer.head_ref) + ' → ' + base })]));
+      // 結果緊接在標題下面：合併之後標題換成結果，原因寫在這裡
+      var result = h('div', { class: 'merge-result', 'aria-live': 'polite' });
+      box.append(result);
+      // 檢查（CI）讀得到才寫；還有沒處理的意見時在按鈕上方再提一次（這裡不放會關掉視窗的連結：關掉就沒辦法回來合併）
+      var facts = statusFacts(null, false) || h('dl', { class: 'facts' });
+      if (offer.checks && CHECK_WORD[offer.checks]) facts.prepend(h('dt', { text: '檢查（CI）' }), h('dd', null, h('b', { text: CHECK_WORD[offer.checks] })));
+      if (facts.childNodes.length) box.append(facts);
+      body.append(box);
+      if (offer.blocked) {
+        box.append(h('p', { class: 'lead', text: offer.blocked }));
+        actions.append(close);
+        close.focus();
+        return;
+      }
+      var select = h('select', { id: 'merge-style', 'aria-label': '合併方式' }, offer.styles.map(function (style) {
+        var text = (MERGE_STYLE[style] || style).split('{base}').join(base);
+        return h('option', { value: style, selected: style === offer.style, text: text });
+      }));
+      // 不是從分支開的 PR（AGit 流程，或分支已經刪了）沒有分支可以刪：不給這個選項
+      var removeBranch = h('input', { type: 'checkbox', checked: !!offer.delete_branch, disabled: offer.can_delete_branch === false });
+      var form = h('div', { class: 'merge-form' }, [
+        h('div', { class: 'merge-row' }, [
+          h('label', null, [h('span', { class: 'flabel', text: '方式' }), select]),
+          offer.can_delete_branch === false ? h('span', { class: 'check-line', text: '這個 PR 不是從分支開的，沒有分支可以刪。' })
+            : h('label', null, [removeBranch, '合併後刪除 ' + (offer.head_ref || '分支')])
+        ]),
+        h('p', { class: 'note', text: '合併沒辦法復原。' })
+      ]);
+      box.append(form);
+      var go = h('button', { class: 'primary', text: '合併到 ' + base });
+      close.textContent = '先不要';
+      actions.append(close, go);
+      go.addEventListener('click', function () {
+        merging = true;
+        go.disabled = true;
+        close.disabled = true;
+        select.disabled = true;
+        removeBranch.disabled = true;
+        result.textContent = '';
+        result.append(h('p', { class: 'msg', text: '合併中…' }));
+        var canDelete = offer.can_delete_branch !== false;
+        api('/api/merge', withRound({ style: select.value, delete_branch: removeBranch.checked })).then(function (res) {
+          merging = false;
+          close.disabled = false;
+          result.textContent = '';
+          var done = res.merged || res.result === 'queued';
+          // 沒有收到本機服務的回應（例如合併太久、瀏覽器先放棄等待）：服務可能還在合併，不說成「連不上服務」，也不說成功或失敗
+          var unreachable = !!res.unreachable;
+          var key = unreachable ? 'unknown' : res.result;
+          var heading = (MERGE_TITLE[key] || '沒有合併').split('{base}').join(base);
+          title.textContent = heading;
+          title.className = done ? 'good' : '';
+          if (unreachable) {
+            result.append(h('p', { text: '沒有收到本機 review 服務的回應，合併可能還在進行，或已經送出。' }), h('p', { text: '請到 Gitea 查看有沒有合併。' }));
+          } else if (res.result !== 'merged' && res.message) {
+            // 服務的說明開頭和標題一樣時，只留後半句，不把同一句話寫兩次
+            var rest = res.message.indexOf(heading) === 0 ? res.message.slice(heading.length).replace(/^[，。：]/, '') : res.message;
+            if (rest) result.append(h('p', { text: rest }));
+          }
+          (res.lines || []).forEach(function (line) { result.append(h('p', { text: line })); });
+          if (res.detail) result.append(h('details', { open: true }, [h('summary', { text: 'Gitea 的原文' }), res.detail]));
+          if (res.live) applyLive(res.live, null);
+          if (done || !res.retry) {
+            // 有結果了：提問那一塊（方式、刪除分支）收掉，只留結果
+            if (facts.parentNode) facts.remove();
+            form.remove();
+            go.remove();
+            close.textContent = '關閉';
+            close.focus();
+          } else {
+            // 可以再試一次：按鈕上照樣寫清楚會合併到哪個分支
+            go.disabled = false;
+            select.disabled = false;
+            removeBranch.disabled = !canDelete;
+            go.className = 'outline';
+            go.textContent = '再試一次：合併到 ' + base;
+            close.textContent = '關閉';
+            close.focus();
+          }
+        });
+      });
+      // 焦點放在「先不要」：用 Enter 送出核准的人，回應一到再按一次 Enter 不會直接合併
+      close.focus();
+    }
+
     document.body.append(dialog);
     if (dialog.showModal) dialog.showModal(); else dialog.setAttribute('open', '');
+    // 焦點放在預先選好的那個結論上（瀏覽器預設會給第一個選項，按一下方向鍵就會改掉預選）
+    var checkedEvent = dialog.querySelector('input[name="review-event"]:checked');
+    if (checkedEvent) checkedEvent.focus();
+  }
+
+  // ---- 排程預先分析 ----------------------------------------------------------------------------
+  // 全部放在「設定」的「排程預先分析」分頁，用小標分出範圍：所有專案（範圍、其他人的草稿、一次最多幾個）、這個專案、這個 PR。
+  // 都存在這台電腦上，改了馬上生效；只影響排程，使用者自己問「有哪些 PR 等我 review」時照常全部列出。
+  var prerunSettings = data.prerun_settings || { scope: 'mine', new_projects: true, other_drafts: false, limit: 10 };
+  var prerunDefaults = data.prerun_defaults || { limit: 10, max_limit: 999 };
+  var SCOPE_TEXT = { mine: '只跑請你 review 的與你看過的', all: '也跑其他人開的 PR' };
+
+  // 存好之後，在改的那一組旁邊寫「已儲存」：整個視窗共用一個位置時，回饋會出現在看不到的地方
+  function savedMark() { return h('span', { class: 'saved', 'aria-live': 'polite' }); }
+  function showSaved(mark, ok, message) {
+    mark.className = ok ? 'saved' : 'saved error';
+    mark.textContent = ok ? '已儲存' : message || '設定沒有存起來。';
+  }
+  function groupHead(text, mark) {
+    return h('div', { class: 'settings-line' }, [h('h4', { text: text }), mark]);
+  }
+  // 勾選框：粗體的標題，下面每一行一件事
+  function checkLine(box, title, lines) {
+    var text = [h('b', { text: title })];
+    (lines || []).forEach(function (line, index) { if (index) text.push(h('br')); text.push(line); });
+    return h('label', { class: 'settings-check' }, [box, h('span', null, text)]);
+  }
+
+  function prerunSettingsSection() {
+    // 所有專案
+    var allMark = savedMark();
+    var projectSync = [];
+    function saveAll(patch) {
+      allMark.className = 'saved';
+      allMark.textContent = '儲存中…';
+      return api('/api/prerun', patch).then(function (res) {
+        var ok = !!(res.ok && res.prerun_settings);
+        if (ok) {
+          prerunSettings = res.prerun_settings;
+          projectSync.forEach(function (sync) { sync(); });
+        }
+        showSaved(allMark, ok, res.message);
+      });
+    }
+    var scopes = [
+      ['mine', SCOPE_TEXT.mine, '請你 review 的，以及你看過、作者又推了新 commit 的。'],
+      ['all', SCOPE_TEXT.all, '再加上專案裡其他人開的 PR。']
+    ];
+    var scopeLabels = scopes.map(function (scope) {
+      var input = h('input', { type: 'radio', name: 'settings-prerun-scope', value: scope[0], checked: prerunSettings.scope === scope[0] });
+      var label = h('label', { class: prerunSettings.scope === scope[0] ? 'on' : '' }, [input, h('b', { text: scope[1] }), h('span', { text: scope[2] })]);
+      input.addEventListener('change', function () {
+        scopeLabels.forEach(function (other) { other.classList.toggle('on', other === label); });
+        saveAll({ global_scope: scope[0] });
+      });
+      return label;
+    });
+    var drafts = h('input', { type: 'checkbox', checked: prerunSettings.other_drafts === true });
+    drafts.addEventListener('change', function () { saveAll({ other_drafts: drafts.checked }); });
+    // 上限用選的：常用的幾個加上目前的值（用說的設成別的數字時也看得到）
+    var choices = [5, 10, 20, 30, 50];
+    if (typeof prerunSettings.limit === 'number' && choices.indexOf(prerunSettings.limit) < 0) {
+      choices.push(prerunSettings.limit);
+      choices.sort(function (a, b) { return a - b; });
+    }
+    var limit = h('select', { id: 'settings-prerun-limit' }, choices.map(function (n) {
+      return h('option', { value: String(n), text: n + ' 個' + (n === prerunDefaults.limit ? '（預設）' : '') });
+    }).concat([h('option', { value: 'none', text: '不限' })]));
+    limit.value = prerunSettings.limit == null ? 'none' : String(prerunSettings.limit);
+    limit.addEventListener('change', function () { saveAll({ limit: limit.value === 'none' ? null : Number(limit.value) }); });
+
+    var groups = [h('div', { class: 'settings-group' }, [
+      groupHead('所有專案', allMark),
+      h('div', { class: 'field', role: 'radiogroup', 'aria-label': '範圍' }, [h('div', { class: 'flabel', text: '範圍' }), h('div', { class: 'events' }, scopeLabels)]),
+      checkLine(drafts, '也預先分析其他人的草稿', ['範圍包含其他人開的 PR 時才有作用。', '請你 review 的草稿照常會跑。']),
+      h('div', { class: 'field' }, [
+        h('label', { class: 'flabel', 'for': 'settings-prerun-limit', text: '一次最多預先分析幾個 PR' }),
+        h('div', null, limit),
+        h('p', { class: 'draft-note', text: '所有專案加起來算，不是每個專案各算。' }),
+        h('p', { class: 'draft-note', text: '超過時先跑請你 review 的，再來是你看過、作者有新 commit 的，最後是其他人開的。' }),
+        h('p', { class: 'draft-note', text: '這次沒跑到的，下次排程會接著跑。' })
+      ])
+    ])];
+
+    // 這個專案：要不要預先分析、範圍（照所有專案的設定，或這個專案自己設）。認得出專案時才有
+    if (typeof data.prerun === 'boolean') {
+      var projectMark = savedMark();
+      var projectOn = h('input', { type: 'checkbox', checked: data.prerun });
+      projectOn.addEventListener('change', function () {
+        var wanted = projectOn.checked;
+        api('/api/prerun', { enabled: wanted }).then(function (res) {
+          if (res.ok) data.prerun = res.prerun;
+          projectOn.checked = res.ok ? !!res.prerun : !wanted;
+          showSaved(projectMark, res.ok, res.message);
+        });
+      });
+      var ownScope = data.prerun_scope || 'inherit';
+      var inheritOption = h('option', { value: 'inherit' });
+      var projectScope = h('select', { id: 'settings-project-scope' }, [
+        inheritOption, h('option', { value: 'mine', text: SCOPE_TEXT.mine }), h('option', { value: 'all', text: SCOPE_TEXT.all })
+      ]);
+      var syncInherit = function () { inheritOption.textContent = '照所有專案的設定（現在是「' + (SCOPE_TEXT[prerunSettings.scope] || SCOPE_TEXT.mine) + '」）'; };
+      syncInherit();
+      projectSync.push(syncInherit);
+      projectScope.value = ownScope;
+      projectScope.addEventListener('change', function () {
+        var wanted = projectScope.value;
+        api('/api/prerun', { scope: wanted }).then(function (res) {
+          if (res.ok) data.prerun_scope = res.prerun_scope || null;
+          projectScope.value = data.prerun_scope || 'inherit';
+          showSaved(projectMark, res.ok, res.message);
+        });
+      });
+      groups.push(h('div', { class: 'settings-group' }, [
+        groupHead('這個專案' + (data.pr.repo ? '（' + data.pr.repo + '）' : ''), projectMark),
+        checkLine(projectOn, '排程預先分析這個專案', ['有設定排程時，先把這個專案等你 review 的 PR 分析好。']),
+        h('div', { class: 'field' }, [h('label', { class: 'flabel', 'for': 'settings-project-scope', text: '這個專案預先分析哪些 PR' }), h('div', null, projectScope)])
+      ]));
+    }
+
+    // 這個 PR：看過一次之後，作者每推一次 commit 排程就會再分析；不用再跑的可以在這裡停掉，之後可以恢復
+    var pullMark = savedMark();
+    var pullOn = h('input', { type: 'checkbox', checked: data.prerun_pull !== false });
+    pullOn.addEventListener('change', function () {
+      var wanted = pullOn.checked;
+      api('/api/prerun', { pull: wanted }).then(function (res) {
+        if (res.ok) data.prerun_pull = res.prerun_pull;
+        pullOn.checked = res.ok ? !!res.prerun_pull : !wanted;
+        showSaved(pullMark, res.ok, res.message);
+      });
+    });
+    groups.push(h('div', { class: 'settings-group' }, [
+      groupHead('這個 PR（#' + data.pr.number + '）', pullMark),
+      checkLine(pullOn, '排程預先分析這個 PR', ['作者推了新的 commit 時，排程會再分析一次。', '關掉之後，你自己要 review 時照常可以。'])
+    ]));
+
+    return h('section', { class: 'settings-section', 'aria-label': '排程預先分析' }, [
+      h('h3', { text: '排程預先分析' }),
+      h('div', null, [
+        h('p', { class: 'draft-note', text: '這裡的設定只影響排程。' }),
+        h('p', { class: 'draft-note', text: '你自己問「有哪些 PR 等我 review」時，照常全部列出。' })
+      ])
+    ].concat(groups));
+  }
+
+  // 「設定」的「送出 review」分頁：預設的結論、「要求修改」的預設說明、核准後要不要問合併
+  function sendSettingsSection() {
+    var mark = savedMark();
+    function save(patch) {
+      mark.className = 'saved';
+      mark.textContent = '儲存中…';
+      return api('/api/settings', patch).then(function (res) {
+        var ok = !!(res.ok && res.settings);
+        if (ok) settings = res.settings;
+        showSaved(mark, ok, res.message);
+        return ok ? true : res.message || '設定沒有存起來。';
+      });
+    }
+    var rules = [
+      ['auto', '依留言決定', '有留言先選「要求修改」，沒有就先選「核准」。'],
+      ['comment', '一律先選「只留言」', '每次自己選結論。']
+    ];
+    var ruleLabels = rules.map(function (rule) {
+      var input = h('input', { type: 'radio', name: 'settings-default-event', value: rule[0], checked: settings.default_event === rule[0] });
+      var label = h('label', { class: settings.default_event === rule[0] ? 'on' : '' }, [input, h('b', { text: rule[1] }), h('span', { text: rule[2] })]);
+      input.addEventListener('change', function () {
+        ruleLabels.forEach(function (other) { other.classList.toggle('on', other === label); });
+        save({ default_event: rule[0] });
+      });
+      return label;
+    });
+    // 「要求修改」的預設說明：離開輸入框或關掉視窗時存。服務只收 2000 字以內：輸入框本身就不讓打超過
+    var text = h('textarea', { id: 'settings-request-text', rows: '3', placeholder: '空白：不自動帶入',
+      maxlength: String(settingsDefaults.max_text || 2000) });
+    text.value = settings.request_changes_text || '';
+    // 直接給套用之後的例子，不讓使用者讀 {n} 這種寫法
+    var preview = h('p', { class: 'draft-note' });
+    function showPreview() {
+      preview.textContent = text.value.trim()
+        ? '有 2 則行內留言時，會帶入：「' + text.value.split('{n}').join('2') + '」'
+        : '清空了：選「要求修改」時不自動帶入。';
+    }
+    showPreview();
+    text.addEventListener('input', showPreview);
+    function saveText() {
+      if (text.value === (settings.request_changes_text || '')) return Promise.resolve(true);
+      return save({ request_changes_text: text.value });
+    }
+    text.addEventListener('change', saveText);
+    var useDefault = h('button', { class: 'link', text: '換回預設的文字', on: { click: function () {
+      text.value = settingsDefaults.request_changes_text || '';
+      showPreview();
+      saveText();
+    } } });
+    var askMerge = h('input', { type: 'checkbox', checked: settings.ask_merge !== false });
+    askMerge.addEventListener('change', function () { save({ ask_merge: askMerge.checked }); });
+    var node = h('section', { class: 'settings-section', 'aria-label': '送出 review' }, [
+      h('div', { class: 'settings-line' }, [h('h3', { text: '送出 review' }), mark]),
+      h('div', { class: 'field', role: 'radiogroup', 'aria-label': '預設的結論' }, [
+        h('div', { class: 'flabel', text: '預設的結論' }), h('div', { class: 'events' }, ruleLabels),
+        h('p', { class: 'draft-note', text: '自己開的、已關閉或已合併的 PR，一律先選「只留言」。' })
+      ]),
+      h('div', { class: 'field' }, [
+        h('label', { class: 'flabel', 'for': 'settings-request-text', text: '選「要求修改」時自動帶入的說明' }),
+        h('div', { class: 'composer' }, text),
+        preview,
+        h('p', { class: 'draft-note' }, ['清空就不自動帶入。', useDefault])
+      ]),
+      checkLine(askMerge, '核准之後問我要不要合併', ['核准送出之後，在同一個視窗問。', '你在這個專案要有合併的權限才會問。'])
+    ]);
+    return { node: node, saveText: saveText };
+  }
+
+  // 「設定」裡的「問 AI」區塊：分成要貼 token 的與借用登入的（命令列工具），一家一列，按「連接」或「修改」才展開。
+  // token 只從這裡送到本機的服務、存進鑰匙圈；服務之後的任何回應都不會再帶著它。
+  var CONTEXT_CHOICES = [8000, 16000, 32000, 64000, 128000, 200000];
+  // focus 為 true：讀完之後把這一區捲到視窗上方（從問 AI 的入口打開設定時）
+  function aiSettingsSection() {
+    var section = h('section', { class: 'settings-section', id: 'settings-ai', 'aria-label': '問 AI' });
+    var openRows = {}, rowMessages = {}, sectionNotice = '', storeLabel = '鑰匙圈';
+    function header() {
+      return [
+        h('h3', { text: '問 AI' }),
+        h('div', null, [
+          h('p', { class: 'draft-note', text: '問的時候，這個 PR 的 diff 與相關的檔案會送到你選的那一家。' }),
+          h('p', { class: 'draft-note', text: '回答只有你看得到，不會送到 Gitea。' })
+        ])
+      ];
+    }
+    function load() {
+      section.textContent = '';
+      appendChildren(section, header());
+      section.append(h('p', { class: 'draft-note', text: '讀取中…' }));
+      api('/api/ai/status', {}).then(render);
+    }
+    function render(res) {
+      section.textContent = '';
+      appendChildren(section, header());
+      if (!res || !res.ok) {
+        section.append(h('p', { class: 'msg error', text: (res && res.message) || '讀不到問 AI 的設定。' }));
+        return;
+      }
+      var limits = (res.limits && res.limits.max_context_tokens) || { default: 32000, min: 2000, max: 1000000 };
+      storeLabel = res.store || storeLabel;
+      // 設定面板讀到的就是最新的：頁面上的「會送到」跟著更新（例如別的分頁改了這個專案的選擇）
+      setAiState({
+        project: res.project, selected: res.selected,
+        providers: (res.providers || []).map(function (row) {
+          return { id: row.id, name: row.name, transport: row.transport, configured: row.configured, ready: row.ready, missing: row.missing, model: row.model };
+        }),
+        max_question: res.max_question || aiState.max_question, problem: '', max_files: aiState.max_files
+      });
+      if (sectionNotice) { section.append(h('p', { class: 'msg good', text: sectionNotice })); sectionNotice = ''; }
+      var rows = res.providers || [];
+      var connected = rows.filter(function (row) { return row.configured; });
+      var others = rows.filter(function (row) { return !row.configured; });
+      // 這個專案問哪一家：放在最上面，連接了的那幾家緊接在下面，選與連接不用上下捲
+      section.append(h('div', { class: 'settings-group' }, [
+        h('h4', { text: '這個專案' + (data.pr.repo ? '（' + data.pr.repo + '）' : '') }),
+        !aiState.project ? h('p', { class: 'draft-note', text: '認不出這個專案，這一頁不能選要問哪一家。' })
+          : connected.length ? h('div', { class: 'settings-line' }, [h('span', { text: '問哪一家' }), aiChooser(true)])
+          : h('p', { class: 'draft-note', text: '先在下面連接一家，再回來這裡選。' }),
+        aiState.project ? h('p', { class: 'draft-note', text: '每個專案各自選。沒有選過的專案，不會送出任何東西。' }) : null
+      ]));
+      section.append(h('div', { class: 'settings-group' }, [
+        h('h4', { text: '已連接的（每個專案都看得到）' }),
+        connected.length ? h('div', { class: 'ai-list' }, connected.map(function (row) { return providerRow(row, limits); }))
+          : h('p', { class: 'draft-note', text: '還沒有連接任何一家。' })
+      ]));
+      if (others.length) {
+        var tokenRows = others.filter(function (row) { return row.transport !== 'cli'; });
+        var cliRows = others.filter(function (row) { return row.transport === 'cli'; });
+        // 還沒連接過任何一家，或正在填其中一家的表單時，直接展開
+        var expanded = !connected.length || others.some(function (row) { return openRows[row.id]; });
+        section.append(h('div', { class: 'settings-group' }, h('details', { class: 'ai-more', open: expanded }, [
+          h('summary', { text: '連接其他家（' + others.length + ' 家）' }),
+          h('div', null, [
+            tokenRows.length ? [h('div', { class: 'flabel', text: '要貼 token 的' }),
+              h('div', { class: 'ai-list' }, tokenRows.map(function (row) { return providerRow(row, limits); }))] : null,
+            cliRows.length ? [h('div', { class: 'flabel', text: '借用登入的（這台電腦上的命令列工具）' }),
+              h('p', { class: 'draft-note', text: '用工具自己的登入，額度算在那個帳號（公司的 Copilot 算公司的）。' }),
+              h('div', { class: 'ai-list' }, cliRows.map(function (row) { return providerRow(row, limits); }))] : null
+          ])
+        ])));
+      }
+    }
+    function providerRow(row, limits) {
+      var wrap = h('div', { class: 'ai-row', id: 'ai-provider-' + row.id });
+      var toggle = h('button', { class: 'link', 'aria-expanded': String(!!openRows[row.id]), text: openRows[row.id] ? '收起' : row.configured ? '修改' : '連接' });
+      toggle.addEventListener('click', function () { openRows[row.id] = !openRows[row.id]; wrap.replaceWith(providerRow(row, limits)); });
+      // 連接好、可以用、這個專案還沒選它：直接在這一列換成它（仍然是使用者自己按，不會自動挑）
+      var use = row.configured && row.ready && aiState.project && aiState.selected !== row.id
+        ? h('button', { class: 'link strong', text: '這個專案改用它', on: { click: function (ev) {
+            ev.target.disabled = true;
+            api('/api/ai/choose', { provider: row.id }).then(function (res) {
+              ev.target.disabled = false;
+              if (res.ok) setAiState(res.ai); else window.alert(res.message || '沒有存起來。');
+            });
+          } } })
+        : null;
+      wrap.append(h('div', { class: 'ai-row-head' }, [h('b', { text: row.name }), h('span', { class: 'state', text: PageLogic.providerState(row) }), use, toggle]));
+      if (openRows[row.id]) wrap.append(providerForm(row, limits));
+      return wrap;
+    }
+    function field(label, control, note, extras) {
+      var labelled = control.tagName === 'INPUT' || control.tagName === 'SELECT';
+      return h('div', { class: 'field' }, [
+        h('label', { class: 'flabel', 'for': labelled ? control.id : null, text: label }),
+        control,
+        note ? h('p', { class: 'draft-note', text: note }) : null,
+        extras && extras.length ? h('p', { class: 'draft-note' }, extras) : null
+      ]);
+    }
+    function providerForm(row, limits) {
+      var cli = row.transport === 'cli';
+      var form = h('div', { class: 'ai-form' });
+      var message = h('div', { class: 'msg', 'aria-live': 'polite' });
+      var remembered = rowMessages[row.id];
+      if (remembered) { message.className = remembered[0]; message.textContent = remembered[1]; delete rowMessages[row.id]; }
+      var url = null, token = null;
+      if (cli) {
+        form.append(h('p', { class: 'draft-note', text: row.installed
+          ? '這台電腦已經安裝' + (row.version ? '（' + row.version + '）' : '') + '。'
+          : (row.message || '這台電腦沒有安裝這個工具。') }));
+        if (row.login_hint) form.append(h('p', { class: 'draft-note', text: '怎麼登入：' + row.login_hint }));
+        form.append(h('p', { class: 'draft-note', text: '有沒有登入，要等第一次問才知道。問不成功時，頁面會說明原因。' }));
+      } else {
+        url = h('input', { type: 'text', id: 'ai-url-' + row.id, value: row.base_url || '', placeholder: row.base_url_hint || '', spellcheck: 'false', autocomplete: 'off' });
+        form.append(field('網址', url, row.base_url_hint && !row.base_url ? '例如 ' + row.base_url_hint : null));
+        if (row.token !== 'none') {
+          token = h('input', { type: 'password', id: 'ai-token-' + row.id, autocomplete: 'off', placeholder: row.token_saved ? '已經存了一把；要換才貼新的' : '貼上 token' });
+          var extras = [];
+          if (safeUrl(row.token_url)) extras.push(h('a', { href: row.token_url, target: '_blank', rel: 'noopener noreferrer', text: '到 ' + row.name + ' 申請 token' }));
+          if (row.token_saved) {
+            if (extras.length) extras.push('　');
+            extras.push(h('button', { class: 'link plain', text: '移除已存的 token', on: { click: function () { save({ remove_token: true }); } } }));
+          }
+          var tokenField = field(row.token === 'optional' ? 'token（可以不填）' : 'token', token, 'token 只存在這台電腦上，之後不會再顯示在頁面上。', extras);
+      // 存在哪裡（鑰匙圈，或設定檔的路徑與權限）收起來，想知道的人才展開
+      tokenField.append(h('details', { class: 'store-where' }, [h('summary', { text: '存在哪裡' }), storeLabel]));
+      form.append(tokenField);
+        }
+      }
+      var model = h('input', { type: 'text', id: 'ai-model-' + row.id, value: row.model || '', spellcheck: 'false', autocomplete: 'off',
+        placeholder: cli ? '可以不填，不填就用工具自己的預設' : '模型名稱' });
+      var modelPick = h('span');
+      var modelNote = h('p', { class: 'draft-note' });
+      form.append(h('div', { class: 'field' }, [
+        h('label', { class: 'flabel', 'for': model.id, text: cli ? '模型（可以不填）' : '模型' }),
+        h('div', { class: 'row' }, [model, modelPick]),
+        modelNote
+      ]));
+      var choices = CONTEXT_CHOICES.filter(function (n) { return n >= limits.min && n <= limits.max; });
+      if (choices.indexOf(row.max_context_tokens) < 0) choices.push(row.max_context_tokens);
+      choices.sort(function (a, b) { return a - b; });
+      var limit = h('select', { id: 'ai-limit-' + row.id }, choices.map(function (n) {
+        return h('option', { value: String(n), text: '約 ' + TOKEN_FMT(n) + ' token' + (n === limits.default ? '（預設）' : '') });
+      }));
+      limit.value = String(row.max_context_tokens || limits.default);
+      form.append(field('一次最多附上多少內容', limit, '超過時先省略離問題比較遠的檔案。中文估得偏少，請留點餘裕。'));
+      if (row.note) form.append(h('p', { class: 'draft-note', text: row.note }));
+      var saveButton = h('button', { class: 'outline', text: row.configured ? '儲存' : '連接', on: { click: function () { save({}); } } });
+      form.append(h('div', { class: 'row' }, [
+        saveButton,
+        row.configured ? h('button', { class: 'link plain', text: '移除這一家', on: { click: function () { save({ remove: true }); } } }) : null
+      ]), message);
+
+      function save(extra) {
+        var payload = { id: row.id };
+        if (extra.remove) payload.remove = true;
+        else {
+          if (url) payload.base_url = url.value.trim();
+          payload.model = model.value.trim();
+          if (extra.remove_token) payload.remove_token = true;
+          else if (token && token.value.trim()) payload.token = token.value.trim();
+          payload.max_context_tokens = Number(limit.value);
+        }
+        message.className = 'msg';
+        message.textContent = '儲存中…';
+        saveButton.disabled = true;
+        api('/api/ai/provider', payload).then(function (res) {
+          if (token) token.value = '';
+          saveButton.disabled = false;
+          if (!res.ok) { message.className = 'msg error'; message.textContent = res.message || '沒有存起來。'; return; }
+          setAiState(res.ai);
+          openRows[row.id] = !res.removed;
+          if (!res.removed) rowMessages[row.id] = ['msg good', '已儲存。' + (res.notice || '')];
+          else sectionNotice = res.notice || '';
+          load();
+        });
+      }
+      // 模型能查清單就給選單（查不到就自己填）。命令列工具與只能自己填的列不查
+      if (!cli && row.models === 'list' && row.configured && (row.token_saved || row.token !== 'required')) {
+        modelNote.textContent = '查模型清單中…';
+        api('/api/ai/models', { id: row.id }).then(function (res) {
+          var models = (res && res.ok && !res.manual && res.models) || [];
+          if (!models.length) { modelNote.textContent = (res && res.message) || '查不到模型清單，請直接填模型名稱。'; return; }
+          modelNote.textContent = '從清單選，或直接填。';
+          var select = h('select', { 'aria-label': row.name + ' 的模型清單' }, [h('option', { value: '', text: '從清單選…' })].concat(models.map(function (item) {
+            return h('option', { value: item.id, text: item.name && item.name !== item.id ? item.name + '（' + item.id + '）' : item.id });
+          })));
+          select.value = models.some(function (item) { return item.id === model.value; }) ? model.value : '';
+          select.addEventListener('change', function () { if (select.value) model.value = select.value; });
+          modelPick.append(select);
+        });
+      } else if (!cli && row.models === 'manual') {
+        modelNote.textContent = row.id === 'azure-openai' ? '填部署的名稱。' : '請直接填模型名稱。';
+      }
+      return form;
+    }
+    // 在別的地方（例如「會送到」的選單）換了這個專案問哪一家：列表上「這個專案正在用」跟著改
+    var shownSelected = aiState.selected;
+    aiWatchers.push(function () {
+      if (!section.isConnected) return false;
+      if (aiState.selected !== shownSelected) { shownSelected = aiState.selected; load(); }
+      return true;
+    });
+    load();
+    return section;
+  }
+
+  // ---- 設定 ------------------------------------------------------------------------------------
+  // 存在這台電腦上（preferences.json 等）。左邊是分頁：送出 review／排程預先分析／問 AI，一次只看一頁，不用上下捲來捲去。
+  // focus：'ai' 時打開「問 AI」那一頁（從問 AI 的入口過來的）
+  function openSettings(focus) {
+    var old = document.getElementById('settings-dialog');
+    if (old) old.remove();
+    var sendSection = sendSettingsSection();
+    var panes = [['send', '送出 review', sendSection.node], ['prerun', '排程預先分析', prerunSettingsSection()]];
+    if (aiOn) panes.push(['ai', '問 AI', aiSettingsSection()]);
+    var current = focus === 'ai' && aiOn ? 'ai' : 'send';
+    var tabs = panes.map(function (pane) {
+      return h('button', { role: 'tab', id: 'settings-tab-' + pane[0], 'aria-controls': 'settings-pane-' + pane[0],
+        'aria-selected': String(pane[0] === current), text: pane[1] });
+    });
+    var paneNodes = panes.map(function (pane) {
+      return h('div', { class: 'settings-pane', role: 'tabpanel', id: 'settings-pane-' + pane[0],
+        'aria-labelledby': 'settings-tab-' + pane[0], hidden: pane[0] !== current }, pane[2]);
+    });
+    function select(id) {
+      panes.forEach(function (pane, index) {
+        tabs[index].setAttribute('aria-selected', String(pane[0] === id));
+        paneNodes[index].hidden = pane[0] !== id;
+      });
+    }
+    tabs.forEach(function (tab, index) { tab.addEventListener('click', function () { select(panes[index][0]); }); });
+    var dialog = h('dialog', { id: 'settings-dialog', 'aria-label': '設定' }, [
+      h('div', { class: 'settings-top' }, [h('h2', { text: '設定' }), h('span', { text: '存在這台電腦上，改了馬上存。' })]),
+      h('div', { class: 'settings-layout' }, [
+        h('div', { class: 'settings-nav', role: 'tablist', 'aria-label': '設定的分頁', 'aria-orientation': 'vertical' }, tabs)
+      ].concat(paneNodes)),
+      h('div', { class: 'dialog-actions' }, [
+        h('button', { class: 'outline', text: '完成', on: { click: function () { dialog.close(); } } })
+      ])
+    ]);
+    // 關掉視窗時才存的文字，存不進去時視窗已經不在了：改用提示框讓使用者看到原因
+    dialog.addEventListener('close', function () {
+      sendSection.saveText().then(function (saved) {
+        if (saved !== true) window.alert('「要求修改」的預設說明沒有存起來：' + saved);
+      });
+      dialog.remove();
+    });
+    document.body.append(dialog);
+    if (dialog.showModal) dialog.showModal(); else dialog.setAttribute('open', '');
+    tabs.forEach(function (tab, index) { if (panes[index][0] === current) tab.focus(); });
   }
 
   function scrollToNode(node) {
@@ -1484,7 +3873,7 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
   function buildOverview() {
     var out = [];
     var round = data.round;
-    out.push(connectZone);
+    out.push(staleZone, connectZone);
     if (!analysis) {
       out.push(h('div', { class: 'card banner', text: '這一輪還沒有 AI 分析，以下只依路徑粗略分組，可以先看 diff。' }));
     }
@@ -1577,8 +3966,15 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
   function buildGroup(group, index) {
     var count = h('span', { class: 'count' });
     var num = h('span', { class: 'step-num', text: String(index + 1) });
+    // 組標題最右邊的「整組已看」：只管畫面上目前顯示的檔案
+    var groupBox = h('input', { type: 'checkbox' });
+    var heading = h('h2', null, [num, h('span', null, richText(group.title)), count,
+      h('label', { class: 'group-viewed', title: '把這一組畫面上顯示的檔案都標成已看（Shift V）' }, [groupBox, '整組已看'])]);
+    groupBox.addEventListener('change', function () {
+      keepInPlace(heading, function () { setGroupViewed(group, groupBox.checked); });
+    });
     var section = h('section', { class: 'group', id: 'group-' + group.id }, [
-      h('h2', null, [num, h('span', null, richText(group.title)), count]),
+      heading,
       group.summary ? h('p', { class: 'group-summary' }, richText(group.summary)) : null,
       group.relations && group.relations.length ? h('div', { class: 'relations' }, group.relations.map(function (relation) {
         var target = relation.group && groupIndex[relation.group];
@@ -1595,15 +3991,63 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
       if (filesByPath[path]) section.append(buildFile(filesByPath[path]));
     });
 
-    var nextLink = h('a', { href: '#overview' });
-    nextLink.addEventListener('click', function (ev) {
-      ev.preventDefault();
+    function goNext() {
       var target = nextVisibleGroup(index);
       if (target) scrollToNode(groupViews[target.id].section); else window.scrollTo({ top: 0, behavior: SCROLL });
+    }
+    var nextLink = h('a', { href: '#overview' });
+    nextLink.addEventListener('click', function (ev) { ev.preventDefault(); goNext(); });
+    // 底部：標完整組直接捲到下一組
+    var markLink = h('a', { href: '#overview' });
+    markLink.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      setGroupViewed(group, true);
+      goNext();
     });
-    section.append(h('div', { class: 'group-next' }, nextLink));
-    groupViews[group.id] = { group: group, index: index, section: section, count: count, num: num, nextLink: nextLink, findings: groupFindings(group) };
+    section.append(h('div', { class: 'group-next' }, [markLink, nextLink]));
+    groupViews[group.id] = {
+      group: group, index: index, section: section, heading: heading, count: count, num: num,
+      nextLink: nextLink, markLink: markLink, viewedBox: groupBox, findings: groupFindings(group)
+    };
     return section;
+  }
+  // 這一組畫面上目前顯示的檔案才算（第 2 輪只看「上次 review 之後的變更」、或只看有意見的檔案時，被藏起來的不算）
+  // 交給 PageLogic 判斷的形狀：這一組每個檔案顯示中了沒、看過了沒
+  function groupFiles(group) {
+    return group.files.map(function (path) { return fileViews[path]; }).filter(Boolean).map(function (view) {
+      return { path: view.file.path, shown: !view.section.hidden, viewed: isViewed(view.file) };
+    });
+  }
+  function groupAllViewed(group) { return PageLogic.groupViewed(groupFiles(group)).all; }
+  // 整組標成已看（或取消）：一次寫進全部的檔案簽章；和單一檔案一樣，標成已看就收合、取消就展開。
+  function setGroupViewed(group, on) {
+    var views = PageLogic.filesToMark(groupFiles(group), on).map(function (path) { return fileViews[path]; });
+    setViewedMany(views.map(function (view) { return view.file; }), on);
+    views.forEach(function (view) { view.syncViewed(); view.setOpen(!on); });
+    updateProgress();
+  }
+  function syncGroupViewed() {
+    Object.keys(groupViews).forEach(function (id) {
+      var view = groupViews[id];
+      var state = PageLogic.groupViewed(groupFiles(view.group));
+      view.viewedBox.checked = state.all;
+      view.viewedBox.disabled = state.empty;
+      view.section.classList.toggle('all-viewed', state.all);
+      view.markLink.hidden = state.all;
+    });
+    updateNextLinks();
+  }
+  // 目前所在的這一組：畫面最上方的那一組
+  function currentGroup() {
+    var limit = topOffset() + 1;
+    for (var i = 0; i < data.groups.length; i += 1) {
+      var view = groupViews[data.groups[i].id];
+      if (view.section.hidden) continue;
+      var rect = view.section.getBoundingClientRect();
+      if (rect.bottom <= limit) continue;
+      return rect.top < window.innerHeight ? view : null;
+    }
+    return null;
   }
   function nextVisibleGroup(index) {
     for (var i = index + 1; i < data.groups.length; i += 1) {
@@ -1613,11 +4057,19 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
   }
   function updateNextLinks() {
     data.groups.forEach(function (group, index) {
-      var link = groupViews[group.id].nextLink;
+      var view = groupViews[group.id];
+      var link = view.nextLink;
       var target = nextVisibleGroup(index);
+      var done = groupAllViewed(group);
       link.textContent = '';
-      if (target) link.append('接著看第 ' + groupIndex[target.id] + ' 組：', richText(target.title), ' ↓');
-      else link.append('這是最後一組，回到最上面 ↑');
+      link.className = done ? '' : 'minor';
+      if (done) {
+        if (target) link.append('接著看第 ' + groupIndex[target.id] + ' 組：', richText(target.title), ' ↓');
+        else link.append('這是最後一組，回到最上面 ↑');
+      } else {
+        link.append(target ? '先跳到第 ' + groupIndex[target.id] + ' 組' : '先回到最上面');
+      }
+      view.markLink.textContent = target ? '看完這一組，接著看第 ' + groupIndex[target.id] + ' 組 ↓' : '看完這一組，回到最上面 ↑';
     });
   }
 
@@ -1636,7 +4088,8 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
     } else {
       sidebar.append(plain('#overview', '總覽'));
     }
-    if (live) sidebar.append(plain('#talk-zone', '留言'));
+    if (aiOn) sidebar.append(plain('#ask-ai', '問 AI'));
+    if (live) sidebar.append(plain('#overall-drafts', '留言'));
     sidebar.append(h('div', { class: 'label', text: analysis ? '建議閱讀順序' : '依路徑分組' }));
     data.groups.forEach(function (group, index) {
       var view = groupViews[group.id];
@@ -1669,12 +4122,15 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
       [h('span', { class: 'sev P1', text: sevLabel('P1') }), '應該修'],
       [h('span', { class: 'sev P2', text: sevLabel('P2') }), '可以更好，不修也行'],
       [h('span', { class: 'round-chip', text: '這一輪改的' }), '你上一輪看過之後才改的（第 2 輪起才會出現）'],
-      [h('span', { class: 'tlabel', text: '導讀' }), 'AI 寫的說明，幫你看懂這段在做什麼；不是問題']
+      [h('span', { class: 'tlabel', text: '導讀' }), 'AI 寫的說明，幫你看懂這段在做什麼；不是問題'],
+      [h('span', { class: 'viewed-chip', text: '✓ 整組已看' }), '這一組畫面上的檔案都看過了。按 v 標一個檔案，Shift V 標整組。']
     ];
     if (live) {
       rows.push([[h('span', { class: 'dash' }), h('b', { text: '待送出' })], '你寫好、還沒送到 Gitea 的留言']);
-      rows.push([h('span', { class: 'plus', text: '+' }), '在那一行留言：點行號，或游標移到那一行上再按 +']);
+      rows.push([h('span', { class: 'plus', text: '+' }), aiOn ? '在那一行留言或問 AI：點行號，或游標移到那一行上再按 +' : '在那一行留言：點行號，或游標移到那一行上再按 +']);
     }
+    if (aiOn) rows.push([h('span', { class: 'private-chip', text: '你問 AI' }), '淡底的是你問 AI 的問答，只有你看得到，不會送到 Gitea。可以收成一行']);
+    if (aiOn) rows.push([h('span', { class: 'plus', text: '+' }), '按住 Shift 再點另一個行號，可以問一段；檔案標題列的「問 AI」問整個檔案']);
     return h('aside', { class: 'legend', id: 'legend', 'aria-label': '圖例', hidden: true }, [
       h('h2', null, ['圖例', h('button', { class: 'link', 'aria-label': '關閉圖例', text: '關閉' })]),
       h('dl', null, rows.map(function (row) { return [h('dt', null, row[0]), h('dd', { text: row[1] })]; }))
@@ -1683,6 +4139,9 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
   function buildTopbar() {
     var pr = data.pr, round = data.round;
     var prUrl = safeUrl(pr.url);
+    // 已合併、已關閉：準備時記下的狀態；由服務開啟時跟著 Gitea 現在的狀態更新（例如在這一頁合併之後）
+    stateTag.textContent = PR_STATE[pr.state] || '';
+    stateTag.hidden = !PR_STATE[pr.state];
     var progress = h('span', { class: 'progress' });
     var bar = h('div', { id: 'progress-bar' });
     var findingsBtn = h('button', { 'aria-pressed': 'false', text: '只看有意見的' });
@@ -1721,33 +4180,15 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
       themeBtn.textContent = THEME_LABEL[themePref];
       applyTheme();
     });
-    // 排程預先分析時要不要包含這個專案：是這台電腦對這個專案的設定，認得出專案時才顯示。
-    var prerunBtn = null, prerunNote = null;
-    if (live && typeof data.prerun === 'boolean') {
-      prerunBtn = h('button', { 'aria-pressed': String(data.prerun), text: '排程預先分析這個專案' });
-      prerunNote = h('p', { class: 'menu-note' });
-      var describePrerun = function (on) {
-        prerunNote.textContent = on
-          ? '有設定排程時，會先把這個專案等你 review 的 PR 分析好。'
-          : '已關閉：排程不會分析這個專案的 PR。';
-      };
-      describePrerun(data.prerun);
-      prerunBtn.addEventListener('click', function () {
-        var next = prerunBtn.getAttribute('aria-pressed') !== 'true';
-        api('/api/prerun', { enabled: next }).then(function (res) {
-          if (!res.ok) { prerunNote.textContent = res.message || '設定沒有存起來。'; return; }
-          prerunBtn.setAttribute('aria-pressed', String(res.prerun));
-          describePrerun(res.prerun);
-        });
-      });
-    }
     if (live) {
       liveUi = {
         conn: h('a', { class: 'conn', href: '#connect-zone', on: { click: function (ev) {
           ev.preventDefault();
           scrollToNode(document.getElementById(live.connection.ok && live.connection.has_token ? 'talk-zone' : 'connect-zone'));
         } } }),
-        submit: h('button', { class: 'primary', on: { click: openSubmitDialog } })
+        submit: h('button', { class: 'primary', on: { click: startSubmit } }),
+        reload: h('button', { class: 'reload', hidden: true, text: '重新整理', title: '這一頁不是最新的一輪', on: { click: function () { window.location.reload(); } } }),
+        settings: h('button', { 'aria-haspopup': 'dialog', text: '設定', on: { click: openSettings } })
       };
     }
     var menu = h('details', { class: 'menu' }, [
@@ -1756,8 +4197,7 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
         notesBtn,
         h('button', { text: '全部展開', on: { click: function () { setAllOpen(true); } } }),
         h('button', { text: '全部收合', on: { click: function () { setAllOpen(false); } } }),
-        themeBtn,
-        prerunBtn ? h('hr') : null, prerunBtn, prerunNote
+        themeBtn
       ])
     ]);
     document.addEventListener('click', function (ev) {
@@ -1773,10 +4213,10 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
         h('div', { class: 'sub', text: sub })
       ]),
       h('div', { class: 'tools' }, [
-        PR_STATE[pr.state] ? h('span', { class: 'tag strong', text: PR_STATE[pr.state] }) : null,
+        stateTag,
         h('span', { class: 'tag', text: '第 ' + round.number + ' 輪' }),
         viewSeg, progress, findingsBtn,
-        liveUi ? liveUi.conn : null, liveUi ? liveUi.submit : null, legendBtn, menu,
+        liveUi ? liveUi.conn : null, liveUi ? liveUi.submit : null, liveUi ? liveUi.reload : null, legendBtn, menu, liveUi ? liveUi.settings : null,
         prUrl ? h('a', { class: 'pr-link', href: prUrl, target: '_blank', rel: 'noopener noreferrer', text: '開啟 PR' }) : null
       ]),
       bar
@@ -1815,7 +4255,7 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
         view.section.hidden = !visible;
         view.link.hidden = !visible;
       });
-      updateNextLinks();
+      syncGroupViewed();  // 「整組已看」看的是畫面上顯示的檔案，換了篩選就要重算（連同組底部的連結）
     });
   }
 
@@ -1836,6 +4276,7 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
       view.link.classList.toggle('done', complete);
       view.navNum.textContent = complete ? '✓' : String(view.index + 1);
     });
+    syncGroupViewed();
   }
 
   function visibleSections(selector) {
@@ -1861,8 +4302,10 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
   main.append(h('p', { class: 'help' }, [
     '快捷鍵：', h('kbd', { text: 'j' }), ' / ', h('kbd', { text: 'k' }), ' 下一個、上一個檔案　',
     h('kbd', { text: 'v' }), ' 把正在看的檔案標成已看　',
+    h('kbd', { text: 'Shift V' }), ' 把正在看的這一組標成已看　',
     h('kbd', { text: 'n' }), ' / ', h('kbd', { text: 'p' }), ' 下一則、上一則意見。',
-    live ? '點 diff 裡的行號可以在那一行留言；還沒送出的留言與「已看」存在這台電腦上，關掉頁面也還在。右上角的「圖例」說明每個標記的意思。'
+    live ? (aiOn ? '點 diff 裡的行號可以在那一行留言或問 AI；' : '點 diff 裡的行號可以在那一行留言；')
+      + '還沒送出的留言、問 AI 的問答與「已看」存在這台電腦上，關掉頁面也還在。右上角的「圖例」說明每個標記的意思。'
       : '「已看」只存在這個瀏覽器裡。右上角的「圖例」說明每個標記的意思。'
   ]));
   buildSidebar();
@@ -1871,15 +4314,31 @@ kbd { font-family: var(--mono); font-size: 12px; border: 1px solid var(--border-
   refreshLiveChrome();
 
   document.addEventListener('keydown', function (ev) {
-    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
-    var tag = (ev.target && ev.target.tagName) || '';
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-    if (ev.key === 'j') jump('section.file', 1);
-    else if (ev.key === 'k') jump('section.file', -1);
-    else if (ev.key === 'n') jump('.finding', 1);
-    else if (ev.key === 'p') jump('.finding', -1);
-    else if (ev.key === 'v') { var view = currentView(); if (view) view.toggleViewed(); }
+    var action = PageLogic.keyAction({
+      key: ev.key, shiftKey: ev.shiftKey, metaKey: ev.metaKey, ctrlKey: ev.ctrlKey, altKey: ev.altKey,
+      tag: (ev.target && ev.target.tagName) || ''
+    });
+    if (action === 'next-file') jump('section.file', 1);
+    else if (action === 'prev-file') jump('section.file', -1);
+    else if (action === 'next-finding') jump('.finding', 1);
+    else if (action === 'prev-finding') jump('.finding', -1);
+    else if (action === 'toggle-file') { var view = currentView(); if (view) view.toggleViewed(); }
+    else if (action === 'toggle-group') {
+      // 整組：顯示中的都已看就取消，否則全部標成已看；標題留在畫面上的同一個位置
+      var groupView = currentGroup();
+      if (groupView) keepInPlace(groupView.heading, function () { setGroupViewed(groupView.group, !groupAllViewed(groupView.group)); });
+    }
   });
+
+  // 回到這個分頁時讀一次即時狀態：分頁開著的期間可能已經準備好新的一輪，舊分頁要馬上顯示自己過期了
+  if (live) {
+    var lastLiveRead = Date.now();
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState !== 'visible' || Date.now() - lastLiveRead < 30000) return;
+      lastLiveRead = Date.now();
+      readLive(5000).then(function (res) { if (res && res.ok && res.live) applyLiveQuiet(res.live); });
+    });
+  }
 
   if ('IntersectionObserver' in window) {
     var onScreen = {};

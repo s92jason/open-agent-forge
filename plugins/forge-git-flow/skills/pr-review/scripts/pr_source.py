@@ -14,6 +14,7 @@ remote 與貼上的 PR 網址都是輸入，不能由輸入決定憑證要送去
 """
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import urllib.error
@@ -305,6 +306,7 @@ def _normalize_metadata(data: Dict[str, Any]) -> Dict[str, Any]:
     base = data.get("base") or {}
     head = data.get("head") or {}
     user = data.get("user") or {}
+    mergeable, draft = data.get("mergeable"), data.get("draft")
     return {
         "title": data.get("title") or "",
         "body": data.get("body") or "",
@@ -316,8 +318,16 @@ def _normalize_metadata(data: Dict[str, Any]) -> Dict[str, Any]:
         "base_sha": base.get("sha") or "",
         "head_ref": head.get("ref") or "",
         "head_sha": head.get("sha") or "",
+        # 分支所在的 repo（從 fork 開的 PR 不是目標 repo）；合併後確認分支有沒有刪掉時要用
+        "head_repo": (head.get("repo") or {}).get("full_name") or "",
         "merge_base": data.get("merge_base") or "",
         "updated_at": data.get("updated_at") or "",
+        # mergeable 兩個版本都有：false 代表有衝突、Gitea 還在檢查，或標著進行中（modules/structs/pull.go、
+        # models/issues/pull.go 的 Mergeable）。draft 只有新版有，1.19 的回應沒有這一欄，那時是 None。
+        "mergeable": mergeable if isinstance(mergeable, bool) else None,
+        "draft": draft if isinstance(draft, bool) else None,
+        # 被請求 review 的團隊：1.23 起單一個 PR 的回應才有（清單的回應不會填）；更舊的版本沒有這一欄，是 None
+        "requested_teams": _team_list(data) if "requested_reviewers_teams" in data else None,
     }
 
 
@@ -367,6 +377,9 @@ def explain_http_error(
             return "own_pull", "不能核准自己開的 PR，請改選「只留言」"
         if "reject your own pull" in lowered:
             return "own_pull", "不能對自己開的 PR 要求修改，請改選「只留言」"
+        # 1.22 起（services/pull/review.go 的 ErrSubmitReviewOnClosedPR）
+        if "closed or merged pr" in lowered:
+            return "closed_pull", "已關閉或已合併的 PR 不能核准或要求修改，請改選「只留言」"
         if "requires a body or a comment" in lowered:
             return "nothing_to_send", "沒有可以送出的內容：至少要有一則留言或一段整體說明"
         if "requires a body" in lowered:
@@ -398,6 +411,16 @@ def _api_get(url: str, token: Optional[str], timeout: float) -> Any:
 
 def _api_request(url: str, token: Optional[str], timeout: float, payload: Optional[Dict[str, Any]] = None) -> Any:
     """對 Gitea API 發一個請求：沒有 ``payload`` 時是 GET，有的話以 JSON 內容 POST。"""
+    return _api_call(url, token, timeout, payload)[1]
+
+
+def _api_call(
+    url: str, token: Optional[str], timeout: float, payload: Optional[Dict[str, Any]] = None
+) -> Tuple[int, Any]:
+    """和 :func:`_api_request` 一樣，另外回傳 HTTP 狀態碼（合併要分辨 200 合併了與 201 排進佇列）。
+
+    錯誤回應一律丟出 :class:`PrMetadataError`；``status`` 是 None 代表沒有拿到回應（連不上、逾時）。
+    """
     host = urllib.parse.urlsplit(url).hostname
     headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
     body = None
@@ -411,6 +434,7 @@ def _api_request(url: str, token: Optional[str], timeout: float, payload: Option
     opener = urllib.request.build_opener(_SameOriginRedirectHandler())
     try:
         with opener.open(request, timeout=timeout) as response:
+            status = response.status
             body = response.read()
     except urllib.error.HTTPError as exc:
         try:
@@ -430,13 +454,14 @@ def _api_request(url: str, token: Optional[str], timeout: float, payload: Option
             raise PrMetadataError(detail, status=exc.code, cause=cause, server_message=message) from exc
         finally:
             exc.close()
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+        # http.client 的 IncompleteRead、BadStatusLine 不是 OSError：回應讀到一半斷掉也算「沒有拿到回應」
         raise PrMetadataError(f"連不上 {host}：{exc}", cause="unreachable") from exc
 
     if payload is not None and not body.strip():
-        return None  # 寫入成功但沒有內容（例如解決討論回的是 204）
+        return status, None  # 寫入成功但沒有內容（例如解決討論回的是 204、合併回的是空的 200）
     try:
-        return json.loads(body.decode("utf-8"))
+        return status, json.loads(body.decode("utf-8"))
     except ValueError as exc:
         raise PrMetadataError(
             f"{host} 回應的不是 JSON（可能被 SSO 登入頁或 proxy 攔截，或這個網址不是 Gitea）",
@@ -467,18 +492,46 @@ def fetch_pr_metadata(
     return _normalize_metadata(payload)
 
 
+# Gitea 的合併方式與 repo 設定裡「允許這種方式」的欄位（modules/structs/repo.go）。
+# 順序照 Gitea 網頁上的選單；fast-forward-only 只有新版有，1.19 的回應沒有這一欄，就當成不允許。
+MERGE_STYLES = (
+    ("merge", "allow_merge_commits"),
+    ("rebase", "allow_rebase"),
+    ("rebase-merge", "allow_rebase_explicit"),
+    ("squash", "allow_squash_merge"),
+    ("fast-forward-only", "allow_fast_forward_only_merge"),
+)
+
+
+def fetch_repo_info(
+    base_url: str, owner: str, repo: str, token: Optional[str] = None, timeout: float = 15.0
+) -> Dict[str, Any]:
+    """讀取 repo 的設定（``GET /api/v1/repos/{owner}/{repo}``，需要 repository 的讀取權限）。
+
+    回傳目前的身分能不能 push（``can_push``，取自 ``permissions.push``；沒帶 token 時沒有這一欄，就是 False）、
+    repo 是不是封存了、允許的合併方式（``merge_styles``，照 :data:`MERGE_STYLES` 的順序）、
+    預設的合併方式，以及「合併後刪除分支」的預設值。
+    """
+    payload = _api_get(_repo_api(base_url, owner, repo), token, timeout)
+    if not isinstance(payload, dict) or "full_name" not in payload:
+        raise PrMetadataError("回應不是預期的 repo 格式（這台主機可能不是 Gitea）", cause="unexpected")
+    permissions = payload.get("permissions") if isinstance(payload.get("permissions"), dict) else {}
+    default_style = payload.get("default_merge_style")
+    return {
+        "full_name": payload["full_name"],
+        "archived": payload.get("archived") is True,
+        "can_push": permissions.get("push") is True,
+        "merge_styles": [style for style, field in MERGE_STYLES if payload.get(field) is True],
+        "default_merge_style": default_style if isinstance(default_style, str) else "",
+        "default_delete_branch": payload.get("default_delete_branch_after_merge") is True,
+    }
+
+
 def check_repo_access(
     base_url: str, owner: str, repo: str, token: Optional[str] = None, timeout: float = 15.0
 ) -> None:
     """確認目前的身分讀得到這個 repo（``GET /api/v1/repos/{owner}/{repo}``，需要 repository 的讀取權限）。"""
-    url = "{base}/api/v1/repos/{owner}/{repo}".format(
-        base=base_url.rstrip("/"),
-        owner=urllib.parse.quote(owner, safe=""),
-        repo=urllib.parse.quote(repo, safe=""),
-    )
-    payload = _api_get(url, token, timeout)
-    if not isinstance(payload, dict) or "full_name" not in payload:
-        raise PrMetadataError("回應不是預期的 repo 格式（這台主機可能不是 Gitea）", cause="unexpected")
+    fetch_repo_info(base_url, owner, repo, token, timeout)
 
 
 def fetch_server_version(base_url: str, token: Optional[str] = None, timeout: float = 15.0) -> str:
@@ -513,6 +566,17 @@ def supports_resolve(version: str) -> Optional[bool]:
     """
     parsed = gitea_version(version)
     return None if parsed is None else parsed >= _RESOLVE_MIN_VERSION
+
+
+# 對已關閉或已合併的 PR「核准」或「要求修改」：1.22 起被拒絕（services/pull/review.go 的 ErrSubmitReviewOnClosedPR，
+# API 回 422）；release/v1.19～v1.21 沒有這個檢查，照樣收下。「只留言」在每個版本都可以。
+_CLOSED_VERDICT_BLOCKED_SINCE = (1, 22)
+
+
+def rejects_verdict_on_closed(version: str) -> Optional[bool]:
+    """這個版本的 Gitea 會不會拒絕對已關閉的 PR 核准或要求修改；認不出版本時回傳 None（不知道）。"""
+    parsed = gitea_version(version)
+    return None if parsed is None else parsed >= _CLOSED_VERDICT_BLOCKED_SINCE
 
 
 # --------------------------------------------------------------------------- review 的讀取與送出
@@ -620,6 +684,7 @@ def list_open_pulls(
         if not isinstance(raw.get("number"), int):
             continue
         requested = raw.get("requested_reviewers") if "requested_reviewers" in raw else None
+        draft = raw.get("draft")
         pulls.append(
             {
                 "number": raw["number"],
@@ -628,15 +693,46 @@ def list_open_pulls(
                 "url": raw.get("html_url") or "",
                 "head_sha": (raw.get("head") or {}).get("sha") or "",
                 "base_ref": (raw.get("base") or {}).get("ref") or "",
-                "draft": bool(raw.get("draft")),
+                # 1.22 起才有 draft（modules/structs/pull.go）；更舊的回應沒有這一欄，是 None（不知道），不是「不是草稿」
+                "draft": draft if isinstance(draft, bool) else None,
                 "updated_at": raw.get("updated_at") or "",
                 "requested_reviewers": (
                     None if requested is None
                     else [user.get("login") or "" for user in requested or [] if isinstance(user, dict)]
                 ),
+                # 1.23 起才有這一欄；但清單這條路徑（services/convert/pull.go 的 ToAPIPullRequests）不會把團隊填進去，
+                # 實際上一直是空的。有這一欄只代表這台 Gitea 支援請團隊 review，要讀單一個 PR 才知道請了哪些團隊
+                "requested_teams": _team_list(raw) if "requested_reviewers_teams" in raw else None,
             }
         )
     return pulls
+
+
+def _team_list(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """PR 回應裡被請求 review 的團隊：``[{"id", "name"}]``。"""
+    return [
+        {"id": team["id"], "name": team.get("name") or ""}
+        for team in raw.get("requested_reviewers_teams") or []
+        if isinstance(team, dict) and isinstance(team.get("id"), int)
+    ]
+
+
+def fetch_my_teams(base_url: str, token: str, timeout: float = 15.0) -> List[Dict[str, Any]]:
+    """token 所屬帳號所在的團隊（``GET /api/v1/user/teams``）：``[{"id", "name", "org"}]``。
+
+    這支 API 放在 ``/user`` 底下，只要 user 的讀取權限（routers/api/v1/api.go，release/v1.23 到 main 都一樣），
+    review 頁面請使用者產生的 token 本來就有。``org`` 是團隊所屬的組織（小寫比對用）。
+    """
+    teams: List[Dict[str, Any]] = []
+    for raw in _paged(f"{base_url.rstrip('/')}/api/v1/user/teams", token, timeout):
+        if not isinstance(raw.get("id"), int):
+            continue
+        org = raw.get("organization") if isinstance(raw.get("organization"), dict) else {}
+        teams.append({
+            "id": raw["id"], "name": raw.get("name") or "",
+            "org": str(org.get("username") or org.get("name") or ""),
+        })
+    return teams
 
 
 def set_comment_resolved(
@@ -676,7 +772,9 @@ def create_review(
     comments: List[Dict[str, Any]],
     timeout: float = 30.0,
 ) -> Dict[str, Any]:
-    """送出一份 review（``POST …/pulls/{index}/reviews``）。本模組會寫入 Gitea 的函式只有兩個：這一個，以及 :func:`set_comment_resolved`。
+    """送出一份 review（``POST …/pulls/{index}/reviews``）。
+
+    本模組會寫入 Gitea 的函式只有三個：這一個、:func:`set_comment_resolved`，以及 :func:`merge_pull`。
 
     ``comments`` 的每一項是 ``{"path", "body", "side", "line"}``；Gitea 的行內留言只能掛在單一行上。
     """
@@ -700,3 +798,158 @@ def create_review(
     if not isinstance(result, dict) or "id" not in result:
         raise PrMetadataError("送出後的回應不是預期的 review 格式", cause="unexpected")
     return {"id": result["id"], "state": result.get("state") or event, "url": result.get("html_url") or ""}
+
+
+# --------------------------------------------------------------------------- 合併
+
+# 合併方式的名稱只能是這幾個（services/forms/repo_form.go 的 MergePullRequestForm；manually-merged 不從這裡做）
+MERGE_STYLE_NAMES = tuple(style for style, _ in MERGE_STYLES)
+# 合併要在 Gitea 那邊建一個暫存的 clone、合併再推回去，大的 repo 要比較久
+MERGE_TIMEOUT = 120.0
+# 檢查（CI）的合併狀態：只分成頁面要顯示的三種加「有警告」；其他值（含沒有任何檢查）不顯示
+_CHECK_STATES = {
+    "success": "success", "failure": "failure", "error": "failure",
+    "pending": "pending", "running": "pending", "warning": "warning",
+}
+
+
+def fetch_check_state(
+    base_url: str, owner: str, repo: str, sha: str, token: Optional[str] = None, timeout: float = 15.0
+) -> str:
+    """這個 commit 的檢查（CI）結果（``GET …/commits/{sha}/status``）：``success``、``failure``、``pending``、``warning``。
+
+    沒有任何檢查、或狀態是頁面不顯示的值時回傳空字串。讀不到時丟出 :class:`PrMetadataError`，
+    由呼叫端當成「不顯示」：新版可能要另一種 token 權限，不要因此請使用者重新產生 token。
+    """
+    payload = _api_get(f"{_repo_api(base_url, owner, repo)}/commits/{urllib.parse.quote(sha, safe='')}/status", token, timeout)
+    if not isinstance(payload, dict):
+        return ""
+    state = payload.get("state")
+    if not isinstance(state, str) or payload.get("total_count") == 0:
+        return ""
+    return _CHECK_STATES.get(state.lower(), "")
+
+
+def branch_exists(
+    base_url: str, full_name: str, branch: str, token: Optional[str] = None, timeout: float = 15.0
+) -> Optional[bool]:
+    """``full_name``（``owner/repo``）裡還有沒有這個分支（``GET …/branches/{branch}``）。
+
+    合併後確認「合併後刪除分支」有沒有真的刪掉：1.19 在別的 PR 也用這個分支時會照回 200 但不刪，
+    新版則是刪不掉也照回 200。回傳 True 還在、False 不在了、None 確認不了。
+
+    分支回 404 時，要先確認讀得到那個 repo 才算「不在了」：從讀不到的 fork 開的 PR，分支與 repo 都會回 404，
+    那是「確認不了」，不是「刪掉了」。
+    """
+    owner, _, name = full_name.partition("/")
+    if not owner or not name or not branch:
+        return None
+    url = f"{_repo_api(base_url, owner, name)}/branches/{urllib.parse.quote(branch, safe='/')}"
+    try:
+        _api_get(url, token, timeout)
+    except PrMetadataError as exc:
+        if exc.status != 404:
+            return None
+        try:
+            fetch_repo_info(base_url, owner, name, token, timeout)
+        except PrMetadataError:
+            return None
+        return False
+    return True
+
+
+def explain_merge_refusal(status: int, message: str, cause: str = "") -> Tuple[str, str]:
+    """把合併 API 的拒絕翻成 ``(原因代碼, 給使用者看的白話)``。
+
+    比對的字串取自 Gitea 的 ``routers/api/v1/repo/pull.go``（release/v1.19 與 main 的 MergePullRequest）。
+    回應的 JSON 只有 ``message``，``ctx.Error`` 的第二個參數（例如 1.19 的「PR is not ready to be merged」）不會出現在回應裡。
+    """
+    lowered = message.lower()
+    if status == 405:
+        if "user not allowed to merge" in lowered:
+            return "no_permission", "你在這個專案沒有合併的權限"
+        if "work in progress" in lowered:
+            return "work_in_progress", "這個 PR 還標著進行中"
+        if "merge style" in lowered:
+            return "style_not_allowed", "這個專案不允許這種合併方式"
+        if "already merged" in lowered:
+            return "already_merged", "這個 PR 已經合併了"
+        if not message:
+            # 1.19 的「已經合併」回的是空的說明，但沒有說明不一定就是已經合併：呼叫端以重讀的 PR 為準
+            return "no_reason", "Gitea 拒絕了這次合併，沒有說明原因，請到 Gitea 查看"
+        # 1.19：「not allowed to merge [reason: …]」、「Please try again later」；新版是「Please try again later」或 Gitea 給的說明。
+        # 讀得出是哪一個原因時只寫那一個：頁面上同時寫著「檢查（CI）：通過」，再說「或檢查還沒通過」會互相矛盾（2026-12-02 設計審查第 8 則）
+        # 原因的字取自 Gitea 的分支保護檢查（services/pull 的 CheckPullBranchProtections）；認不出的不猜，請使用者看原文
+        for needle, plain in (
+            ("enough approvals", "核准的人數還不夠"),
+            ("requested changes", "有人要求修改，還沒有處理"),
+            ("official review request", "指定的審查者還沒有看"),
+            ("behind the base branch", "分支落後目標分支，要先更新"),
+            ("protected file", "改到了受保護的檔案"),
+            ("status check", "必要的檢查還沒有通過"),
+        ):
+            if needle in lowered:
+                return "not_ready", f"還不能合併：{plain}"
+        if "try again later" in lowered:
+            return "not_ready", "Gitea 還在確認能不能合併，請稍後再試一次"
+        return "not_ready", "還不能合併：原因請看下面 Gitea 的原文"
+    if status == 409:
+        if "head out of date" in lowered:
+            return "head_moved", "作者在你核准之後推了新的 commit，沒有合併"
+        if "push out of date" in lowered:
+            return "base_moved", "合併時目標分支剛好有新的變更，沒有合併，可以再試一次"
+        if "pushrejected" in lowered:
+            return "push_rejected", "Gitea 拒絕了這次推送，可能被伺服器端的檢查擋下"
+        # 衝突的回應沒有 message（回的是衝突的細節）
+        return "conflict", "和目標分支有衝突，要請作者處理"
+    if status == 423:
+        return "archived", "這個專案已經封存"
+    if status in (401, 403):
+        if cause == "token_scope":
+            return "token_scope", "token 的權限不夠：合併需要 repository 的「讀寫」權限"
+        return "forbidden", "Gitea 拒絕了這個請求"
+    if status == 404:
+        # 1.19 對已關閉的 PR、封存的專案都回 404
+        return "not_found", "Gitea 找不到可以合併的 PR：可能已經關閉，或專案已經封存"
+    if status == 422:
+        return "rejected", "Gitea 不接受這次合併的內容"
+    if status in (502, 503, 504):
+        # 反向代理逾時或暫時連不上：這時 Gitea 可能還在合併，不能說成「沒有合併」
+        return "gateway", "還確認不到有沒有合併，請稍後到 Gitea 查看"
+    return "server_error", "Gitea 回應錯誤，沒有完成合併"
+
+
+def merge_pull(
+    base_url: str,
+    owner: str,
+    repo: str,
+    number: int,
+    token: str,
+    style: str,
+    head_commit_id: str,
+    delete_branch: bool,
+    timeout: float = MERGE_TIMEOUT,
+) -> Dict[str, Any]:
+    """合併一個 PR（``POST …/pulls/{index}/merge``）。只有使用者在頁面上按下「合併」時才會被呼叫。
+
+    內容用大寫的 ``Do``：1.19 的欄位沒有 json tag，鍵名就是 ``Do``；新版的 ``UnmarshalJSON`` 同時收 ``do`` 與 ``Do``。
+    ``head_commit_id`` 是使用者看過的那一版：作者之後推了新的 commit，Gitea 會回 409 而不合併。
+    不送 ``force_merge``、``merge_when_checks_succeed``，也不自訂合併訊息，讓 Gitea 用它的預設訊息。
+
+    回傳 ``{"status", "cause", "plain", "server_message"}``，不因為被拒絕而丟出例外。``status`` 是 0 代表
+    請求送出後沒有拿到回應（逾時或連線中斷），這時 Gitea 可能已經合併了。**呼叫端不論結果如何，都要重讀一次 PR**，
+    以 ``merged`` 為準：1.19 在合併成功、但刪分支失敗時會回 403 或 404。
+    """
+    if style not in MERGE_STYLE_NAMES:
+        raise PrMetadataError(f"不支援的合併方式：{style!r}", cause="invalid")
+    payload = {"Do": style, "head_commit_id": head_commit_id, "delete_branch_after_merge": bool(delete_branch)}
+    url = f"{_repo_api(base_url, owner, repo)}/pulls/{int(number)}/merge"
+    try:
+        status, _ = _api_call(url, token, timeout, payload)
+    except PrMetadataError as exc:
+        if exc.status is None:
+            return {"status": 0, "cause": "no_response", "plain": "還確認不到有沒有合併，請稍後到 Gitea 查看", "server_message": ""}
+        cause, plain = explain_merge_refusal(exc.status, exc.server_message, exc.cause)
+        return {"status": exc.status, "cause": cause, "plain": plain, "server_message": exc.server_message}
+    # 201：新版的合併佇列收下了，輪到時才會合併
+    return {"status": status, "cause": "queued" if status == 201 else "", "plain": "", "server_message": ""}
