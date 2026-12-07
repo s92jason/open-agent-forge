@@ -1145,6 +1145,13 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       if (saved === true || saved === false) return saved;
       return !!(fresh || running);
     }
+    // 設定「現在清理」之後那一行：服務回的 summary 已經是成功與失敗寫在一起的白話，照用；
+    // 有刪不掉的（failed）或清理本身出錯（errors）時用錯誤的樣式。只有真的沒有結果（null）才說「沒有要清的」
+    function cleanResult(report) {
+      if (!report) return { text: '沒有要清的。', bad: false };
+      var bad = !!((report.failed && report.failed.length) || (report.errors && report.errors.length));
+      return { text: report.summary || (bad ? '暫存清理沒有完成。' : '沒有要清的。'), bad: bad };
+    }
     return { verdictRules: verdictRules, defaultSummary: defaultSummary, groupViewed: groupViewed,
       filesToMark: filesToMark, keyAction: keyAction, viewedRequests: viewedRequests, isStale: isStale,
       splitLines: splitLines, askReady: askReady, contextLine: contextLine, lastAnswer: lastAnswer,
@@ -1153,7 +1160,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       lineRange: lineRange, mentionAt: mentionAt, mentionedPaths: mentionedPaths, unknownMentions: unknownMentions,
       mentionDone: mentionDone, strongMention: strongMention, resolveMention: resolveMention, splitMentions: splitMentions,
       mentionEnd: mentionEnd, shortName: shortName, providerLabel: providerLabel, turnSource: turnSource,
-      effortChoices: effortChoices };
+      effortChoices: effortChoices, cleanResult: cleanResult };
   })();
   /* page-logic:end */
 
@@ -4084,9 +4091,10 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       result.textContent = '清理中…';
       api('/api/storage/clean', {}).then(function (res) {
         if (!res.ok) { result.className = 'msg error'; result.textContent = res.message || '沒有清理。'; cleanBtn.disabled = false; return; }
-        result.className = 'msg good';
-        result.textContent = res.cleanup && res.cleanup.summary ? res.cleanup.summary : '沒有要清的。';
-        render(res);
+        var shown = PageLogic.cleanResult(res.cleanup);
+        result.className = shown.bad ? 'msg error' : 'msg good';
+        result.textContent = shown.text;
+        render(res);  // 清理之後重新掃過：清單是現在實際還在的東西（刪不掉的照樣列著）
       });
     });
 

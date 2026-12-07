@@ -98,7 +98,7 @@ python3 "$SKILL_DIR/scripts/pr_review.py" prepare <PR 編號或網址> [--base <
 | `stats` | `files`（全部變更檔案）、`reviewable`（納入審查的）、`skipped`（沒納入的與原因）、`additions`、`deletions`、`token_estimate`、`chunks` |
 | `paths` | 後面各步驟要讀寫的路徑 |
 | `worktree_off` | 這個專案設成「不建立完整檔案」：`paths.worktree` 一定是 null，Step 3 改用 `git show` 逐檔讀（見「暫存與自動清理」） |
-| `cleanup` | 這次順手清掉的暫存（`summary` 是一句白話、`removed` 是清了哪些、`freed_bytes` 是釋出多少）；沒有清任何東西時是 null |
+| `cleanup` | 這次順手清理的結果：`summary` 是一句白話（成功與失敗寫在一起）、`removed` 清掉了哪些、`freed_bytes` 釋出多少、`failed` 刪不掉的、`errors` 清理本身出錯（欄位見 `references/storage.md`）；沒有要清的時候是 null |
 | `notes` | 要轉告使用者的事 |
 
 ### Step 2 — 同一個 head 自動沿用
@@ -173,6 +173,7 @@ pr-review 的程式更新過的話，`serve` 會自動把還在執行的舊服�
 5. `prepare` 的 `notes` 裡需要使用者知道的事（一句白話），以及 `ingest` 還沒解決的 `warnings`
 6. `prepare` 的 `worktree_off` 是 true 時加一句：「這個專案設定成不建立完整檔案，這次是逐檔取出來讀的，可能少看呼叫端。」
 7. `prepare` 或 `serve` 的 `cleanup` 不是 null 時，用一句白話轉述它的 `summary`（例如「順手清掉 2 個已合併 PR 的暫存，釋出約 0.9 GB」）。
+   有 `failed` 或 `errors` 時，`summary` 已經寫了沒清掉的與原因，照樣說出來，不要說成清好了或略過不提。
    不要列出清了哪些路徑，也不要問使用者要不要清（已經照他的設定清了）
 
 ---
@@ -349,11 +350,11 @@ python3 "$SKILL_DIR/scripts/pr_review.py" schedule --runner codex --model defaul
 | `prerun` | 套用的整體設定：`other_drafts`（其他人的草稿要不要跑）與 `limit`（排程一次最多幾個，所有專案加起來算；`null` 是不限） |
 | `projects` | 這一次要預先分析的專案（`prerun` 開著、資料夾還在的），照 `prerun` 清單的順序：`name`、`path`、`scope`（同 pending）、`connected`（有沒有至少一個來源連上）、`message`（沒連上或讀不到時的原因）、`sources`、`pulls`、`notes`（同 pending；`pulls[].not_run` 已經套用所有專案加起來的上限） |
 | `todo` | 這一次要分析的 PR，已經跨專案排好、取到上限為止，每一項是 `{"name", "path", "remote", "number"}` |
-| `cleanup` | 排好之後順手清掉的暫存（所有用過的專案；`todo` 裡的 PR 不動），同 `prepare` 的 `cleanup`；沒有清任何東西時是 null |
+| `cleanup` | 排好之後順手清理的結果（所有用過的專案；`todo` 裡的 PR 不動），同 `prepare` 的 `cleanup`，`errors` 每一項的 `project` 是哪個專案；沒有要清的時候是 null |
 | `notes` | 整體要讓使用者知道的事：資料夾不在了的專案、所有專案加起來超過上限而這次沒跑的有幾個 |
 
 排程執行時沒有人可以回答問題，所以：`todo` 照跑、不問要不要全部跑（上限已經由腳本套用）；太大的 PR 跳過並寫在清單裡；不開頁面，最後只留下那張清單。
-`cleanup` 不是 null 時，在清單最後用一句白話轉述它的 `summary`。
+`cleanup` 不是 null 時，在清單最後用一句白話轉述它的 `summary`（有沒清掉的或出錯也照說）。
 
 ---
 

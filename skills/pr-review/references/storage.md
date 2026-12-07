@@ -36,11 +36,28 @@ python3 "$SKILL_DIR/scripts/pr_review.py" storage --worktree off        # 這個
 
 | 使用者說 | 做法 |
 |---|---|
-| 「清理 pr-review 的暫存」「暫存清一下」 | `storage --clean`，用一句白話轉述 `cleanup.summary`（是 null 就說「照目前的規則沒有要清的」） |
+| 「清理 pr-review 的暫存」「暫存清一下」 | `storage --clean`，用一句白話轉述 `cleanup.summary`（是 null 就說「照目前的規則沒有要清的」；有沒清掉的照 `summary` 說，見下面「清理的結果」） |
 | 「暫存佔多少」 | `storage`，回報 `total_bytes`、有幾個 PR 有完整檔案（`worktrees`），以及 `would_free_bytes`（現在清會釋出多少） |
 | 「暫存保留改成 7 天」「已合併的 PR 暫存留久一點」 | `storage --closed-days 7`（使用者沒說幾天時問他，可選 1、3、7、14 天或不自動清） |
 | 「這個專案不要建立完整檔案」 | 先用一句話說上面三個代價，再 `storage --worktree off` |
 | 「不要自動清」 | `storage --auto off` |
+
+## 清理的結果
+
+`prepare`、`serve`、`storage --clean`、`prerun-plan` 的 `cleanup`，以及頁面「現在清理」的結果，都是同一個形狀；
+沒有要清的時候是 null。**只有刪完之後資料夾真的不在了才算清掉**，刪不掉與出錯都留在結果裡，不會被當成「沒有要清的」。
+
+| 欄位 | 內容 |
+|---|---|
+| `summary` | 一句現成的白話，成功與失敗寫在一起，直接照說。例如「清掉 2 個已合併或關閉 PR 的暫存，釋出約 0.9 GB。另外有 1 個 PR 的完整檔案沒清掉：沒有刪除的權限。」、「暫存清理沒有完成：沒有存取暫存資料夾的權限。不影響這次 review。」 |
+| `removed` | 真的清掉的：`number`、`key`（來源）、`action`（`all` 整份／`worktree` 只有完整檔案）、`reason`（`closed`／`idle`／`too_many`／`no_worktree`）、`bytes` |
+| `freed_bytes` | `removed` 釋出的空間（刪不掉的不算） |
+| `failed` | 刪不掉、還在的：`number`、`key`、`action`、`reason`、`cause`、`message`（白話的原因）、`detail` |
+| `errors` | 清理本身出錯（例如讀不到暫存資料夾）：`project`（專案資料夾的名稱）、`cause`、`message`、`detail` |
+
+`cause`：`permission` 沒有權限、`busy` 有檔案正在被使用、`read_only` 磁碟唯讀、`timeout` git 太久沒回應、`no_git` 找不到 git、
+`still_there` 刪完之後還在、`error` 其他。`detail` 是例外的原文（家目錄換成 `~`），只在使用者問原因、或要查問題時才看，不要直接貼給使用者。
+清理出錯不會擋住 review 或預跑；使用者問怎麼處理時，`permission` 通常是有資料夾被改成唯讀、或檔案是用別的帳號（例如 sudo）建立的，請他處理後再按一次「現在清理」。
 
 `storage` 也會在 review 頁面右上角「設定」的「暫存空間」分頁看得到、改得到；指令的輸出有 `settings`（目前的規則）、`worktree`（這個專案建不建立）、
 `pulls`（每個 PR 的 `number`、`used_at`、`closed_at`、`bytes`、`action`：`all` 整份清掉／`worktree` 只移除完整檔案／null 留著、`protected`：`serving` 頁面開著／`recent` 剛準備好）。

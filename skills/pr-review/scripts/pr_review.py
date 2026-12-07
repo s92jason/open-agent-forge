@@ -574,18 +574,27 @@ def _serving(entry: cleanup.Entry) -> bool:
     return bool(entry.state_dir) and _running_server(Path(entry.state_dir), entry.number) is not None
 
 
-def auto_cleanup(repo: Path, protected: Optional[Set[Tuple[str, int]]] = None, *, force: bool = False) -> Optional[Dict[str, Any]]:
+# 清理本身出錯時接在那一句後面：讓使用者知道主要的工作照常做完了
+CLEANUP_DURING_REVIEW = "不影響這次 review。"
+CLEANUP_DURING_PRERUN = "不影響這次預跑。"
+
+
+def auto_cleanup(
+    repo: Path, protected: Optional[Set[Tuple[str, int]]] = None, *, force: bool = False, after_error: str = "",
+) -> Optional[Dict[str, Any]]:
     """在這個專案順手清一次暫存（規則見 ``pr_cleanup``；設定關掉自動清理時不做，``force`` 例外）。
 
-    ``protected`` 是這次一定不能動的 PR（``(來源的專案鍵, 編號)``）。清理是順手的事：出了任何錯都不影響主要的工作，回傳 None。
+    ``protected`` 是這次一定不能動的 PR（``(來源的專案鍵, 編號)``）。清理是順手的事：出了任何錯都不擋住主要的工作，
+    但也不裝作沒事——出錯時回傳 ``errors`` 寫著原因的結果（``after_error`` 接在那一句後面），刪不掉的在 ``failed``。
+    只有真的沒有要清的時候才回傳 None。
     """
     try:
         return cleanup.run(
             repo, cfg.load_cleanup_settings(), worktrees_allowed=worktrees_allowed(repo),
             protected_numbers=set(protected or ()), is_serving=_serving, force=force,
         )
-    except Exception:  # noqa: BLE001
-        return None
+    except Exception as exc:  # noqa: BLE001 — 任何錯都不能擋住 review／預跑，原因放進結果
+        return cleanup.error_report(exc, project=repo.name, after_error=after_error)
 
 
 def project_rows() -> List[Dict[str, Any]]:
@@ -1078,8 +1087,11 @@ def cmd_prepare(args: argparse.Namespace) -> None:
             notes.append(f"建立 worktree 失敗，改用 git show 讀取檔案（{exc}）。")
             worktree = None
     elif not full_files and (art / "worktree").exists():
-        # 改成不建立之前留下的 worktree：這一個 PR 現在就不用了（其他 PR 的由清理移除）
-        cleanup.remove_worktree(repo, art / "worktree")
+        # 改成不建立之前留下的 worktree：這一個 PR 現在就不用了（其他 PR 的由清理移除）。刪不掉不擋住 review，但要說
+        try:
+            cleanup.remove_worktree(repo, art / "worktree")
+        except Exception as exc:  # noqa: BLE001
+            notes.append(f"這個 PR 之前建立的完整檔案沒有移除：{cleanup.explain(exc, removing=True)[1]}。不影響這次 review。")
     cleanup.touch(art, prepared=True)
     if meta:
         cleanup.mark_state(art, closed=bool(meta["merged"]) or bool(meta["state"] and meta["state"] != "open"))
@@ -1196,8 +1208,8 @@ def cmd_prepare(args: argparse.Namespace) -> None:
     counts = {"new": 0, "changed": 0, "unchanged": 0}
     for value in comparison["per_file"].values():
         counts[value] += 1
-    # 順手清一次這個專案的暫存（這個 PR 剛準備好，不會被清）；有清才有值，SKILL.md 要 Claude 用一句話說
-    cleaned = auto_cleanup(repo, {(key, pr.number)})
+    # 順手清一次這個專案的暫存（這個 PR 剛準備好，不會被清）；有清、有刪不掉或出錯才有值，SKILL.md 要 Claude 用一句話說
+    cleaned = auto_cleanup(repo, {(key, pr.number)}, after_error=CLEANUP_DURING_REVIEW)
     schedule_repair()
 
     emit(
@@ -1689,7 +1701,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
     # 頁面先開，再做不急的事：記下使用時間、重建被清掉的 worktree（問 AI 要用）、順手清一次這個專案的暫存
     cleanup.touch(Path(context["_dir"]))
     restore_worktree(repo, context)
-    cleaned = auto_cleanup(repo, {(str(context["project_key"]), number)})
+    cleaned = auto_cleanup(repo, {(str(context["project_key"]), number)}, after_error=CLEANUP_DURING_REVIEW)
     schedule_repair()
     result: Dict[str, Any] = {
         "ok": True, "url": url, "opened": opened, "reused": reused, "restarted": restarted,
@@ -2089,7 +2101,10 @@ def _plan_prerun() -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
 
 
 def _cleanup_all_projects(taken: List[Tuple[Tuple[Any, ...], str, Dict[str, Any], Any]]) -> Optional[Dict[str, Any]]:
-    """排程預跑時順手清所有用過的專案的暫存（包含沒開預先分析的）；這一次要分析的 PR 不動。沒有清任何東西時回傳 None。"""
+    """排程預跑時順手清所有用過的專案的暫存（包含沒開預先分析的）；這一次要分析的 PR 不動。
+
+    每個專案的結果合成一份：清掉的、刪不掉的、哪個專案的清理出錯都留著。三樣都沒有時回傳 None。
+    """
     protected: Dict[str, Set[Tuple[str, int]]] = {}
     for _, identity, row, listed in taken:
         key = identity.rsplit("/pr-", 1)[0]
@@ -2108,7 +2123,7 @@ def _cleanup_all_projects(taken: List[Tuple[Tuple[Any, ...], str, Dict[str, Any]
             continue
         seen.add(str(repo))
         reports.append(auto_cleanup(repo, protected.get(str(folder.resolve()), set()) | protected.get(str(repo.resolve()), set())))
-    return cleanup.merge_reports(reports)
+    return cleanup.merge_reports(reports, after_error=CLEANUP_DURING_PRERUN)
 
 
 def _project_folder(project: Dict[str, Any]) -> Path:
@@ -2589,6 +2604,8 @@ def _run_schedule_locked(runner: sched.Runner, settings: Dict[str, Any], record:
         for item in plan["projects"]
     ]
     record["todo"] = [{key: item[key] for key in ("name", "path", "number", "title", "url")} for item in details]
+    # 排好之後順手清的暫存：清掉的、刪不掉的、出錯的都記下來（null 是沒有要清的），不在這裡被丟掉
+    record["cleanup"] = plan.get("cleanup")
     record["analyzed"] = []
     if not details:
         record["ok"] = True
