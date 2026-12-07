@@ -26,7 +26,9 @@
 """
 from __future__ import annotations
 
+import dataclasses
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, Optional
 
@@ -50,7 +52,9 @@ from pr_ai_http import list_models as _http_list_models  # noqa: E402
 from pr_ai_providers import Provider, all_providers, get_provider  # noqa: E402,F401
 from pr_ai_settings import (  # noqa: E402,F401
     LIMITS,
+    TIMEOUT_CHOICES,
     choose_provider,
+    cli_models,
     chosen_provider,
     connection_for,
     connection_for_project,
@@ -67,6 +71,7 @@ from pr_ai_types import (  # noqa: E402,F401
     CancelToken,
     ChatRequest,
     Connection,
+    EffortFallback,
     Finished,
     TextChunk,
 )
@@ -91,7 +96,26 @@ def ask(project_id: str, request: ChatRequest, cancel: Optional[CancelToken] = N
     在讀取回傳的 iterator 時丟出。iterator 依序產生 :class:`TextChunk`，最後一個是 :class:`Finished`。
     """
     conn = connection_for_project(project_id)
-    return stream(conn, request, cancel)
+    return _with_effort_fallback(conn, request, cancel)
+
+
+def _with_effort_fallback(conn: Connection, request: ChatRequest, cancel: Optional[CancelToken]) -> Iterator[Any]:
+    """問一次；模型不收選的那一級 Effort（``effort_rejected``，而且還沒收到任何回答）時，改用預設（不送 Effort）再問一次，
+    中間送出 :class:`EffortFallback` 讓頁面在回答上方註明。Claude Code 會自己降級，不會走到這裡。"""
+    events = stream(conn, request, cancel)
+    try:
+        for event in events:
+            yield event
+        return
+    except AiError as exc:
+        if exc.cause != "effort_rejected" or exc.partial or not conn.effort:
+            raise
+    finally:
+        close = getattr(events, "close", None)
+        if close is not None:
+            close()
+    yield EffortFallback(conn.effort)
+    yield from stream(dataclasses.replace(conn, effort=""), request, cancel)
 
 
 def context_limit(project_id: str) -> int:
@@ -100,24 +124,30 @@ def context_limit(project_id: str) -> int:
     return max_context_tokens(provider_id) if provider_id else DEFAULT_MAX_CONTEXT_TOKENS
 
 
-def list_models(provider_id: str) -> Dict[str, Any]:
+def list_models(provider_id: str, refresh: bool = False) -> Dict[str, Any]:
     """查某一家的模型清單。查不到不算錯誤：回傳的 ``manual`` 為 True，頁面讓使用者自己填模型名稱。
 
-    回傳 ``{"models": [{"id", "name"}], "manual": bool, "message": 白話, "cause": 原因代碼或空字串, "detail": 原文}``。
+    回傳 ``{"models": [{"id", "name", "efforts"?, "default_effort"?}], "manual": bool, "message": 白話,
+    "cause": 原因代碼或空字串, "detail": 原文, "fetched_at": 什麼時候讀的, "cached": 是不是沿用快取, "note": 這份清單的說明}``。
+    模型有 ``efforts`` 代表查得到它支援哪幾級（空的＝這個模型不收 Effort）；沒有這一欄時照那一家文件上的級別。
+    命令列工具的清單有快取（``refresh`` 是使用者按了「重新查」）；要貼 token 的每次都向服務查。
     """
     provider = get_provider(provider_id)
+    empty = {"models": [], "manual": True, "cause": "", "detail": "", "fetched_at": "", "cached": False, "note": ""}
     if provider is None:
-        return {"models": [], "manual": True, "message": f"不認得「{provider_id}」這一家。", "cause": "unknown_provider", "detail": ""}
-    if provider.transport == "cli":
-        return {"models": [], "manual": True, "cause": "", "detail": "",
-                "message": f"{provider.name} 的模型請自己填，不填就用工具自己的預設。"}
+        return {**empty, "message": f"不認得「{provider_id}」這一家。", "cause": "unknown_provider"}
     if provider.models == "manual":
-        return {"models": [], "manual": True, "cause": "", "detail": "", "message": provider.note or "這一家的模型請自己填。"}
+        return {**empty, "message": provider.note or "這一家的模型請自己填。"}
     try:
-        models = _http_list_models(connection_for(provider_id, require_model=False))
+        if provider.transport == "cli":
+            listed = cli_models(provider, refresh)
+            models, fetched_at, cached, note = listed["models"], listed["fetched_at"], listed["cached"], listed.get("note", "")
+        else:
+            models = _http_list_models(connection_for(provider_id, require_model=False))
+            fetched_at, cached, note = datetime.now(timezone.utc).isoformat(timespec="seconds"), False, ""
     except AiError as exc:
-        return {"models": [], "manual": True, "cause": exc.cause, "detail": exc.detail,
-                "message": f"查不到模型清單：{exc}　可以直接填模型名稱。"}
+        return {**empty, "cause": exc.cause, "detail": exc.detail, "message": f"查不到模型清單：{exc}　可以直接填模型名稱。"}
     if not models:
-        return {"models": [], "manual": True, "cause": "", "detail": "", "message": "服務沒有列出任何模型，可以直接填模型名稱。"}
-    return {"models": models, "manual": False, "cause": "", "detail": "", "message": ""}
+        return {**empty, "message": "沒有列出任何模型，可以直接填模型名稱。"}
+    return {"models": models, "manual": False, "cause": "", "detail": "", "message": "",
+            "fetched_at": fetched_at, "cached": cached, "note": note}

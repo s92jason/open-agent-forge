@@ -44,6 +44,7 @@ CAUSES: Dict[str, str] = {
     "disabled_by_admin": "公司的管理員關掉了這個工具",
     "cli_outdated": "命令列工具的版本太舊，不認得需要的選項",
     "cli_failed": "命令列工具執行失敗",
+    "effort_rejected": "模型不收選的那一級 Effort（會改用預設再問一次）",
 }
 
 # 結束原因的白話。各家原本的值（end_turn、stop、length…）先翻成這幾個統一的值。
@@ -69,6 +70,7 @@ class Connection:
     token: Optional[str] = field(default=None, repr=False)
     max_output_tokens: int = 16000      # 只有 Anthropic 格式一定要送；相容格式不送，用服務的預設
     timeout: float = 300.0              # 整次提問最多等多久（秒）
+    effort: str = ""                    # 推理強度（Effort）；空字串＝照預設，不送這個參數
     idle_timeout: float = 120.0         # 多久沒有收到任何資料就當成卡住（秒；HTTP 才用）
 
     @property
@@ -131,6 +133,21 @@ class Finished:
 
     def to_dict(self) -> Dict[str, Any]:
         return {"type": "done", "stop_reason": self.stop_reason, "stop_label": self.stop_label, "usage": self.usage}
+
+
+@dataclass
+class EffortFallback:
+    """模型不收選的那一級 Effort，已經改用預設再問一次（回答上方要註明）。``effort`` 是原本選的那一級。"""
+
+    effort: str
+    type: str = "effort_fallback"
+
+    @property
+    def note(self) -> str:
+        return f"這個模型不收 {self.effort}，已改用預設再問一次。"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"type": "effort_fallback", "effort": self.effort, "note": self.note}
 
 
 class AiError(Exception):

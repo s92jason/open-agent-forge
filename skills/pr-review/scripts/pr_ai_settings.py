@@ -8,12 +8,13 @@
       {
         "version": 1,
         "providers": {
-          "anthropic": {"base_url": "https://api.anthropic.com/v1", "model": "…", "token_saved": true,
+          "anthropic": {"base_url": "https://api.anthropic.com/v1", "model": "…", "token_saved": true, "effort": "high",
                         "max_context_tokens": 32000, "max_output_tokens": 16000, "timeout_seconds": 300}
         },
         "projects": {"<project id>": {"provider": "anthropic"}}
       }
 
+- ``ai-models.json``：命令列工具的模型清單快取（鍵包含工具的版本，一天過期；按「重新查」就重撈）。可以刪，下次重查。
 - token：用 ``pr_config.py`` 的 secret store（macOS 鑰匙圈，其他平台是權限 0600 的 ``secrets.json``）。
   帳號名稱是 ``ai:<供應者>@<網址的來源>``：開頭的 ``ai:`` 和 Gitea 的 token（帳號是網址）分開；
   綁著來源，所以使用者把網址改到別的主機時，舊的 token 不會跟著送過去（會被刪掉，要重新貼）。
@@ -29,6 +30,8 @@ from __future__ import annotations
 import json
 import re
 import sys
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -36,7 +39,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import pr_config as cfg  # noqa: E402
-from pr_ai_cli import cli_status  # noqa: E402
+from pr_ai_cli import cli_status, list_cli_models  # noqa: E402
 from pr_ai_http import is_loopback  # noqa: E402
 from pr_ai_providers import Provider, all_providers, get_provider  # noqa: E402
 from pr_ai_types import AiError, Connection  # noqa: E402
@@ -44,6 +47,10 @@ from pr_source import url_origin  # noqa: E402
 
 SETTINGS_VERSION = 1
 TOKEN_ACCOUNT_PREFIX = "ai:"
+MODELS_CACHE_SECONDS = 86400  # 命令列工具的模型清單一天重查一次（工具換版本時馬上重查）
+# 一次提問最多等多久：表單上的選項（秒）。Effort 調到 xhigh 以上時建議調長
+TIMEOUT_CHOICES = (300, 600, 1200)
+_EFFORT_RE = re.compile(r"[a-z]{2,16}")
 
 # 會因人而異、可以設定的數值：(預設, 最小, 最大)
 LIMITS: Dict[str, tuple] = {
@@ -107,6 +114,20 @@ def _base_url(provider: Provider, entry: Dict[str, Any]) -> str:
     return (value if isinstance(value, str) and value else provider.default_base_url).rstrip("/")
 
 
+def valid_effort(provider: Provider, effort: str) -> bool:
+    """這一家收不收這個 Effort：空字串（照預設）一定收；其餘要是文件上的級別，或查得到級別的那幾家目錄裡列的字（例如 codex 的新級別）。"""
+    if effort == "":
+        return True
+    if not provider.efforts or not _EFFORT_RE.fullmatch(effort):
+        return False
+    return effort in provider.efforts or bool(provider.effort_lookup)
+
+
+def _effort(provider: Provider, entry: Dict[str, Any]) -> str:
+    value = entry.get("effort")
+    return value if isinstance(value, str) and valid_effort(provider, value) else ""
+
+
 def _missing(provider: Provider, entry: Dict[str, Any]) -> List[str]:
     """這一家還缺什麼才能用：``base_url``、``model``、``token``（命令列工具的安裝另外在狀態裡看）。"""
     missing: List[str] = []
@@ -141,8 +162,11 @@ def save_provider(
     max_context_tokens: Optional[int] = None,
     max_output_tokens: Optional[int] = None,
     timeout_seconds: Optional[int] = None,
+    effort: Optional[str] = None,
 ) -> Dict[str, Any]:
     """新增或修改一家的設定，``None`` 的欄位不動；回傳這一家的狀態（:func:`provider_status` 的一列）。
+
+    ``effort`` 是推理強度，空字串是「照預設」（不送這個參數）；只收那一家文件上的級別（``Provider.efforts``）。
 
     ``token`` 給空字串代表刪掉已存的 token。網址的來源改了，舊的 token 會被刪掉（它是綁著舊來源存的）。
     命令列工具的列只能設定模型：要執行什麼指令寫死在程式裡，不能從這裡指定。
@@ -179,6 +203,10 @@ def save_provider(
         if len(model) > 200 or any(ord(ch) < 32 for ch in model):
             raise AiError("bad_request", "模型名稱的格式不對。")
         entry["model"] = model
+    if effort is not None:
+        if not isinstance(effort, str) or not valid_effort(provider, effort.strip()):
+            raise AiError("bad_request", f"{provider.name} 不收這個 Effort。")
+        entry["effort"] = effort.strip()
     for key, value in (("max_context_tokens", max_context_tokens), ("max_output_tokens", max_output_tokens),
                        ("timeout_seconds", timeout_seconds)):
         if value is not None:
@@ -261,6 +289,9 @@ def _status_row(provider: Provider, entry: Optional[Dict[str, Any]], chosen: Opt
         "max_output_tokens": _number(entry, "max_output_tokens"),
         "timeout_seconds": _number(entry, "timeout_seconds"),
         "selected": chosen == provider.id,
+        # Effort：目前選的（空字串＝照預設）、文件上的級別（空的＝這一家不提供）、查不查得到每個模型支援哪幾級、工具會不會自己降級
+        "effort": _effort(provider, entry), "efforts": list(provider.efforts),
+        "effort_lookup": bool(provider.effort_lookup), "effort_self_downgrade": provider.effort_self_downgrade,
     }
     missing = ([] if configured else ["connect"]) + _missing(provider, entry)
     if provider.transport == "cli":
@@ -316,6 +347,7 @@ def connection_for(provider_id: str, *, require_model: bool = True) -> Connectio
     return Connection(
         provider=provider, base_url=base_url, model=str(entry.get("model") or ""), token=token,
         max_output_tokens=_number(entry, "max_output_tokens"), timeout=float(_number(entry, "timeout_seconds")),
+        effort=_effort(provider, entry),
     )
 
 
@@ -347,4 +379,41 @@ def provider_summary(provider_id: str) -> Optional[Dict[str, str]]:
     if provider is None:
         return None
     entry = _load()["providers"].get(provider_id) or {}
-    return {"id": provider.id, "name": provider.name, "model": str(entry.get("model") or "")}
+    return {"id": provider.id, "name": provider.name, "model": str(entry.get("model") or ""), "effort": _effort(provider, entry)}
+
+
+def _models_cache_path() -> Path:
+    return cfg.config_dir() / "ai-models.json"
+
+
+def cli_models(provider: Provider, refresh: bool = False) -> Dict[str, Any]:
+    """命令列工具的模型清單，加上 ``fetched_at``（什麼時候讀的）與 ``cached``（是不是沿用快取）。
+
+    快取的鍵包含工具的版本（只跑 ``--version``，不花額度），一天過期；``refresh`` 是使用者按了「重新查」。
+    列不出來時丟出 :class:`AiError`。
+    """
+    version = cli_status(provider.cli)["version"]
+    try:
+        cache = json.loads(_models_cache_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cache = {}
+    cache = cache if isinstance(cache, dict) else {}
+    hit = cache.get(provider.cli)
+    if (
+        not refresh and isinstance(hit, dict) and hit.get("version") == version and isinstance(hit.get("models"), list)
+        and isinstance(hit.get("at"), (int, float)) and time.time() - hit["at"] < MODELS_CACHE_SECONDS
+    ):
+        return {**hit, "cached": True, "fetched_at": _iso(hit["at"])}
+    listed = list_cli_models(provider.cli)
+    now = time.time()
+    cache[provider.cli] = {"version": version, "at": now, "models": listed["models"], "note": listed.get("note", ""),
+                           "source": listed.get("source", "")}
+    try:
+        cfg.write_private(_models_cache_path(), json.dumps(cache, ensure_ascii=False, indent=2) + "\n")
+    except OSError:
+        pass  # 存不起來只是下次重查
+    return {**cache[provider.cli], "cached": False, "fetched_at": _iso(now)}
+
+
+def _iso(moment: float) -> str:
+    return datetime.fromtimestamp(moment, timezone.utc).isoformat(timespec="seconds")

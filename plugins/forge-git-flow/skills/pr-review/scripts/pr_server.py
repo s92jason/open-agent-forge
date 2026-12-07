@@ -23,6 +23,7 @@ import socket
 import threading
 import time
 import urllib.parse
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -46,7 +47,9 @@ from pr_source import (
     fetch_server_version,
     merge_pull,
     rejects_verdict_on_closed,
+    reply_to_comment,
     set_comment_resolved,
+    supports_reply_api,
     supports_resolve,
     url_origin,
 )
@@ -68,6 +71,8 @@ REMOTE_TTL_SECONDS = 60.0
 MAX_REQUEST_BYTES = 1_000_000
 MAX_COMMENT_CHARS = 20_000
 DEFAULT_IDLE_SECONDS = 12 * 3600
+# 頁面有請求時通知「這個 PR 剛被用過」的間隔（暫存清理看「幾天沒開」用，一小時記一次就夠）
+TOUCH_SECONDS = 3600.0
 
 # 頁面上給使用者看的白話說明；完整的技術訊息另外放在「詳細資訊」裡。
 PLAIN_REASONS = {
@@ -90,6 +95,59 @@ def _last_hunk_line(hunk: str) -> Optional[str]:
         return None
     last = lines[-1].rstrip("\r")
     return last[1:] if last[:1] in ("+", "-", " ") else last
+
+
+LineIndex = Dict[Tuple[str, str], Dict[int, str]]
+
+
+def comment_anchor(item: Dict[str, Any], index: LineIndex, head: str) -> str:
+    """一則既有的留言在目前的 diff 裡放在哪裡：``line``（還在那一行上）或 ``file``（那一行已經改了，放在檔案上方）。
+
+    還在那一行上 = 那一行在目前的 diff 裡，而且留言就是留在這一版上，或留言當時那一行的內容和現在一樣。
+    """
+    lines = index.get((item["path"], item["side"]))
+    if item["line"] and lines and item["line"] in lines:
+        if item["commit_id"] == head or _last_hunk_line(item["diff_hunk"]) == lines[item["line"]]:
+            return "line"
+    return "file"
+
+
+def _created_order(item: Dict[str, Any]) -> Tuple[float, int]:
+    """排「哪一則最早」用的鍵：建立時間（精確到秒，和 Gitea 存的一樣），同秒再比 id。讀不到時間的排最後。"""
+    text = str(item.get("created_at") or "")
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        moment = float("inf")
+    return (moment, item["id"])
+
+
+def thread_roots(comments: List[Dict[str, Any]], index: LineIndex, head: str) -> Dict[int, Dict[str, Any]]:
+    """``留言 id -> 它所在那一串的第一則留言``。規則以 Gitea 的「檔案變更」頁面為準：
+
+    - 一串 = 同一個檔案、同一側、同一行，而且留言當時那一行的內容相同的留言，不分是哪一份 review 留的
+      （從頁面回覆、在 Gitea 網頁回覆，Gitea 都可能記成另一份 review）。
+    - 還在目前 diff 那一行上的留言（``comment_anchor`` 是 ``line``）算同一串；那一行已經改了的舊留言，
+      照它留言當時那一行的內容（``diff_hunk`` 的最後一行）各自成串。Gitea 不會改舊留言的行號，不同時期的留言會撞同一個行號。
+    - 第一則 = 那一串裡建立時間最早的（同秒比 id）。Gitea 把「已解決」記在單一則留言上，網頁只看第一則。
+
+    Gitea 的「對話」頁面是每份 review 的同一行各自一串，兩頁本來就可能不一致；這裡跟檔案變更頁面一樣。
+    """
+    threads: Dict[Tuple[str, str, Optional[int], Optional[str]], List[Dict[str, Any]]] = {}
+    for item in comments:
+        if not isinstance(item.get("id"), int) or isinstance(item.get("id"), bool):
+            continue
+        if comment_anchor(item, index, head) == "line":
+            text: Optional[str] = index[(item["path"], item["side"])][item["line"]]
+        else:
+            text = _last_hunk_line(item["diff_hunk"] or "")
+        threads.setdefault((item["path"], item["side"], item["line"], text), []).append(item)
+    roots: Dict[int, Dict[str, Any]] = {}
+    for members in threads.values():
+        first = min(members, key=_created_order)
+        for item in members:
+            roots[item["id"]] = first
+    return roots
 
 
 def _branch_of(ref: Optional[str]) -> str:
@@ -126,12 +184,24 @@ class ReviewService:
         remember: Optional[Callable[[Dict[str, Any]], None]] = None,
         project_id: str = "",
         ask_inputs: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
+        on_use: Optional[Callable[[], None]] = None,
+        storage: Optional[Callable[[str], Dict[str, Any]]] = None,
+        projects: Optional[Callable[[], List[Dict[str, Any]]]] = None,
+        schedule: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]] = None,
     ) -> None:
         """``page_data`` 回傳目前這一輪的頁面資料；``target`` 回傳要連的 Gitea（網址、owner、repo、token）；
         ``render`` 把頁面資料變成 HTML；``remember`` 在讀到 PR 的標題等資訊時被呼叫，讓它們存進長期狀態；
         ``project_id`` 是這個專案在「用過的專案」清單裡的 id，有它頁面才能切換要不要預先分析、記住要問哪一家 AI；
-        ``ask_inputs`` 回傳「問 AI」整理附件要的原料（diff、分析、PR 的描述、worktree），沒有時不能問 AI。"""
+        ``ask_inputs`` 回傳「問 AI」整理附件要的原料（diff、分析、PR 的描述、worktree），沒有時不能問 AI；
+        ``on_use`` 在頁面有請求時被呼叫（一小時最多一次），記下這個 PR 最後被使用的時間；
+        ``storage(action)`` 是設定的「暫存空間」：``"status"`` 回傳現在的樣子，``"clean"`` 照規則清一次；
+        ``projects`` 回傳用過的每個專案（``[{"id", "name", "path"}]``），設定的「每個專案問哪一家」用；
+        ``schedule(action, payload)`` 是設定的「排程預先分析」：``status``、``save``、``run``（現在試跑一次）、``project``。"""
         self._remember = remember
+        self._schedule = schedule
+        self._on_use = on_use
+        self._storage = storage
+        self._touched_at = float("-inf")
         self._project_id = project_id
         self.number = number
         self._state_dir = state_dir
@@ -145,9 +215,20 @@ class ReviewService:
         self.ai = AskService(
             state_dir=state_dir, project_id=project_id, page_data=page_data, inputs=ask_inputs,
             is_current=self._shows_current_round, stale_message=STALE_PAGE_MESSAGE, diff_index=self._diff_index,
+            projects=projects,
         )
 
     # ------------------------------------------------------------------ 本機狀態
+
+    def touch(self) -> None:
+        """頁面有請求：通知「這個 PR 剛被用過」。一小時最多一次，失敗也不影響請求本身。"""
+        if self._on_use is None or time.monotonic() - self._touched_at < TOUCH_SECONDS:
+            return
+        self._touched_at = time.monotonic()
+        try:
+            self._on_use()
+        except Exception:  # noqa: BLE001 - 記不下來只影響清理的判斷
+            pass
 
     def _load(self) -> Dict[str, Any]:
         raw = rs.read_json(self._state_dir / REVIEW_FILE)
@@ -184,23 +265,6 @@ class ReviewService:
         body = str(draft.get("body") or "").strip()
         return f"{body}\n\n{AI_LABEL}" if draft.get("finding") or draft.get("ai_thread") else body
 
-    @staticmethod
-    def _thread_roots(comments: List[Dict[str, Any]]) -> Dict[Tuple[str, str, Optional[int]], List[Dict[str, Any]]]:
-        """``(路徑, 新舊側, 行號) -> 這一行上每一串討論的第一則留言``。Gitea 把「解決了沒」記在第一則留言上。
-
-        同一行上來自不同 review 的留言，在 Gitea 的檔案頁面合成一串、在對話頁面各自成串，
-        所以一行上有幾份 review，就有幾則第一則留言；全部都解決了，這一行才算解決。
-        """
-        grouped: Dict[Tuple[str, str, Optional[int]], Dict[Any, Dict[str, Any]]] = {}
-        for item in comments:
-            if not isinstance(item.get("id"), int):
-                continue
-            per_review = grouped.setdefault((item["path"], item["side"], item["line"]), {})
-            first = per_review.get(item["review_id"])
-            if first is None or item["id"] < first["id"]:
-                per_review[item["review_id"]] = item
-        return {key: list(per_review.values()) for key, per_review in grouped.items()}
-
     def _server_version(self, base: str, token: Optional[str]) -> str:
         """這台 Gitea 的版本；讀到一次就記住（服務的存活時間內不會變）。讀不到時回傳空字串。"""
         if base not in self._versions:
@@ -212,10 +276,14 @@ class ReviewService:
 
     # ------------------------------------------------------------------ Gitea 的狀態
 
-    def _remote(self, force: bool = False) -> Dict[str, Any]:
-        """連線狀態與 PR 上既有的留言；一分鐘內重複詢問時用快取。"""
+    def _remote(self, force: bool = False, max_age: Optional[float] = None) -> Dict[str, Any]:
+        """連線狀態與 PR 上既有的留言；一分鐘內重複詢問時用快取。
+
+        ``max_age``：快取比這個秒數舊就重抓（頁面切回分頁時用 10 秒：使用者可能剛在 Gitea 上解決或回覆了討論）。
+        """
+        ttl = REMOTE_TTL_SECONDS if max_age is None else max(0.0, min(max_age, REMOTE_TTL_SECONDS))
         with self._lock:
-            if not force and self._remote_cache and time.monotonic() - self._remote_at < REMOTE_TTL_SECONDS:
+            if not force and self._remote_cache and time.monotonic() - self._remote_at < ttl:
                 return self._remote_cache
             try:
                 target = self._target()
@@ -232,11 +300,16 @@ class ReviewService:
                 "user": "",
                 "version": "",
                 "can_resolve": None,  # True 可以、False 版本不夠、None 還不知道（沒連上或讀不到版本）
+                "reply_api": False,
                 "message": "",
                 "cause": "",
                 "token_page": f"{base.rstrip('/')}/user/settings/applications" if base else "",
             }
-            info: Dict[str, Any] = {"connection": connection, "comments": [], "reviews": [], "head_sha": "", "pr": None}
+            info: Dict[str, Any] = {
+                "connection": connection, "comments": [], "reviews": [], "head_sha": "", "pr": None,
+                # 這一份是什麼時候向 Gitea 讀的；頁面寫在「重新讀取」旁邊
+                "fetched_at": rs.now_iso(),
+            }
             if not base:
                 connection["message"] = problem or "推不出這台 Gitea 的網址。"
             else:
@@ -262,43 +335,48 @@ class ReviewService:
                         connection["user"] = ""
                     connection["version"] = self._server_version(base, token)
                     connection["can_resolve"] = supports_resolve(connection["version"])
+                    # 1.27 起回覆用回覆 API 送出（接在原本那一串）；更舊或讀不到版本時是同一行的一則新留言
+                    connection["reply_api"] = supports_reply_api(connection["version"])
             connection["plain"] = (
                 "" if connection["ok"] else PLAIN_REASONS.get(connection["cause"], "還讀不到這個 PR 在 Gitea 上的資料。")
             )
             self._remote_cache, self._remote_at = info, time.monotonic()
             return info
 
-    def live(self, force: bool = False) -> Dict[str, Any]:
-        """頁面需要的即時狀態：連線、既有留言、草稿、忽略的意見與「已看」。"""
+    def live(self, force: bool = False, max_age: Optional[float] = None) -> Dict[str, Any]:
+        """頁面需要的即時狀態：連線、既有留言、草稿、忽略的意見與「已看」。
+
+        每一則既有留言帶著 ``thread``（它那一串第一則的 id）與 ``resolved``（第一則解決了沒）：
+        頁面以「串」為單位顯示狀態與按鈕，同一行上可以有好幾串（見 ``thread_roots``）。
+        """
         with self._lock:
             data = self._page_data()
             review = self._load()
-            remote = self._remote(force)
+            remote = self._remote(force, max_age)
             index = self._diff_index(data)
             head = (data.get("round") or {}).get("head_sha") or ""
             user = remote["connection"]["user"]
             own_reviews = {item.get("review_id") for item in review["submitted"]}
 
-            roots = self._thread_roots(remote["comments"])
+            roots = thread_roots(remote["comments"], index, head)
             comments = []
             for item in remote["comments"]:
-                lines = index.get((item["path"], item["side"]))
-                anchor = "file"
-                if item["line"] and lines and item["line"] in lines:
-                    if item["commit_id"] == head or _last_hunk_line(item["diff_hunk"]) == lines[item["line"]]:
-                        anchor = "line"
+                if item["id"] not in roots:
+                    continue  # 沒有 id 的留言沒辦法回覆或解決，也對不到串
+                root = roots[item["id"]]
                 comments.append(
                     {
                         "id": item["id"], "user": item["user"], "body": item["body"], "path": item["path"],
                         "side": item["side"], "line": item["line"],
-                        "resolved": all(
-                            root["resolved"] for root in roots.get((item["path"], item["side"], item["line"]), [item])
-                        ),
-                        "created_at": item["created_at"], "url": item["url"], "anchor": anchor,
-                        "in_diff": lines is not None,
+                        "thread": root["id"], "first": root["id"] == item["id"], "resolved": bool(root["resolved"]),
+                        "created_at": item["created_at"], "url": item["url"], "anchor": comment_anchor(item, index, head),
+                        "in_diff": (item["path"], item["side"]) in index,
                         "mine": bool((user and item["user"] == user) or item["review_id"] in own_reviews),
                     }
                 )
+            # 同一串排在一起、第一則在前；串與串之間照第一則的時間（Gitea 回傳的順序跨行不固定）
+            by_id = {item["id"]: item for item in remote["comments"] if item["id"] in roots}
+            comments.sort(key=lambda entry: (_created_order(roots[entry["id"]]), _created_order(by_id[entry["id"]])))
             reviews = [
                 {**item, "mine": bool((user and item["user"] == user) or item["id"] in own_reviews)}
                 for item in remote["reviews"]
@@ -312,6 +390,7 @@ class ReviewService:
             return {
                 "ai_label": AI_LABEL,
                 "connection": remote["connection"],
+                "fetched_at": remote.get("fetched_at") or "",
                 # 服務目前這一輪：頁面拿它和自己顯示的那一輪比，不同就是舊分頁（送出與合併都不能按）
                 "round": {"number": (data.get("round") or {}).get("number"), "head_sha": head},
                 "pr": self._live_pr(remote.get("pr"), user, remote["connection"]["version"]),
@@ -373,7 +452,77 @@ class ReviewService:
         }
         data.update(self._prerun_state())
         data["ai"] = self.ai.page_state()
+        data["storage"] = self._storage_settings()
+        data["schedule"] = {"available": self._schedule is not None}
         return self._render(data)
+
+    def _storage_settings(self) -> Dict[str, Any]:
+        """設定的「暫存空間」一打開就要的值（不含大小：大小在打開分頁時另外讀，不擋住頁面）。"""
+        return {
+            "available": self._storage is not None,
+            "settings": cfg.load_cleanup_settings(),
+            "worktree": cfg.worktree_enabled(self._project_id) if self._project_id else True,
+            "project": bool(self._project_id),
+            "choices": {
+                "closed_days": list(cfg.CLEANUP_CLOSED_DAYS), "idle_days": list(cfg.CLEANUP_IDLE_DAYS),
+                "max_worktrees": list(cfg.CLEANUP_MAX_WORKTREES),
+            },
+            "defaults": dict(cfg.DEFAULT_CLEANUP),
+        }
+
+    # ------------------------------------------------------------------ 暫存空間
+
+    def storage_status(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        """這個專案的暫存佔多少、每個 PR 照目前的規則會怎麼處理（會量大小，大的專案要一兩秒）。"""
+        if self._storage is None:
+            return {"ok": False, "message": "這個頁面看不到暫存的狀態。"}
+        return {"ok": True, **self._storage("status")}
+
+    def storage_clean(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        """「現在清理」：照規則清一次這個專案的暫存。這個頁面的 PR 不動。只動 .ai-artifacts/pr-review/ 裡面的東西。"""
+        if self._storage is None:
+            return {"ok": False, "message": "這個頁面不能清理暫存。"}
+        with self._lock:
+            return {"ok": True, **self._storage("clean")}
+
+    def set_storage(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """改暫存清理的一項設定（所有專案共用），或這個專案建不建立完整檔案（``worktree``）。一次只送一項。"""
+        fields = [key for key in ("auto", "closed_days", "idle_days", "max_worktrees", "worktree") if key in payload]
+        if len(fields) != 1:
+            return {"ok": False, "message": "設定沒有存起來。"}
+        field, value = fields[0], payload[fields[0]]
+        with self._lock:
+            if field == "worktree":
+                if not isinstance(value, bool) or not self._project_id or not cfg.set_worktree_enabled(self._project_id, value):
+                    return {"ok": False, "message": "設定沒有存起來。"}
+            elif not cfg.save_cleanup_settings(**{field: value}):
+                return {"ok": False, "message": "設定沒有存起來。"}
+            return {"ok": True, "storage": self._storage_settings()}
+
+    # ------------------------------------------------------------------ 排程（pr-review 自己掛的系統排程）
+
+    def _schedule_call(self, action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        if self._schedule is None:
+            return {"ok": False, "message": "這個頁面不能設定排程。"}
+        # 不拿這個 PR 的鎖：排程的檔案和 review 的狀態無關，讀現況要跑三個工具的 --version，不能擋住頁面的其他請求
+        return self._schedule(action, payload)
+
+    def schedule_status(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """排程的現況。打開分頁時讀一次（會執行三個工具的 --version，不花額度）；
+        試跑時頁面每幾秒問一次，那時送 ``versions: false`` 不重跑 --version。"""
+        return self._schedule_call("status", {"versions": payload.get("versions") is not False} if isinstance(payload, dict) else {})
+
+    def set_schedule(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """改排程的設定（開關、星期、時間、工具、模型、Effort），系統排程跟著更新；空的內容是「重新設定」。"""
+        return self._schedule_call("save", payload if isinstance(payload, dict) else {})
+
+    def schedule_run(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        """「現在試跑一次」：在背景用目前的設定真的跑一次（會花那個工具帳號的額度），馬上回來；頁面再輪詢狀態。"""
+        return self._schedule_call("run", {})
+
+    def set_schedule_project(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """專案清單的一列：要不要預先分析、範圍、從清單移除。"""
+        return self._schedule_call("project", payload if isinstance(payload, dict) else {})
 
     def _prerun_state(self) -> Dict[str, Any]:
         """頁面上和排程預先分析有關的值。
@@ -601,9 +750,10 @@ class ReviewService:
         return {"ok": True, "live": self.live(force=True)}
 
     def resolve(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """把一行上的討論標成已解決，或重新開啟。使用者在頁面上按下時立刻對 Gitea 生效，可以再改回來。
+        """把一串討論標成已解決，或重新開啟。使用者在頁面上按下時立刻對 Gitea 生效，可以再改回來。
 
-        ``id`` 是那一行上任何一則留言；實際要改的是那一行上每一串討論的第一則留言（見 ``_thread_roots``）。
+        ``id`` 是那一串裡任何一則留言；實際只對那一串的第一則送一次（見 ``thread_roots``）。
+        同一行上的其他串不受影響。
         """
         resolved = payload.get("resolved")
         comment_id = payload.get("id")
@@ -615,13 +765,14 @@ class ReviewService:
             if not base or not token:
                 return {"ok": False, "message": "還沒有連接 Gitea，沒辦法解決討論。"}
             comments = self._remote()["comments"]
-            anchor = next((item for item in comments if item["id"] == comment_id), None)
-            if anchor is None:
+            data = self._page_data()
+            roots = thread_roots(comments, self._diff_index(data), (data.get("round") or {}).get("head_sha") or "")
+            root = roots.get(comment_id)
+            if root is None:
                 # 只處理這個 PR 上看得到的留言，不讓頁面指定任意的留言編號
                 return {"ok": False, "message": "找不到這則留言，請按「重新讀取」之後再試一次。"}
             try:
-                for root in self._thread_roots(comments)[(anchor["path"], anchor["side"], anchor["line"])]:
-                    set_comment_resolved(base, target["owner"], target["repo"], root["id"], token, resolved)
+                set_comment_resolved(base, target["owner"], target["repo"], root["id"], token, resolved)
             except PrMetadataError as exc:
                 return {"ok": False, "message": f"沒有完成。{exc}", "live": self.live(force=True)}
             return {"ok": True, "live": self.live(force=True)}
@@ -652,6 +803,10 @@ class ReviewService:
 
         頁面要帶著自己顯示的輪次與 head（``round``、``head``）：和服務目前這一輪不同就不送，
         免得核准掛在使用者沒看過的 commit 上。
+
+        回覆（有 ``reply_to`` 的草稿）：Gitea 1.27 以上改用回覆 API，一則一個請求，接在原本那一串；
+        失敗的留在待送出，回應的 ``reply_failures`` 說明原因。1.26 以前（或讀不到版本）照舊當成同一行的一則留言，
+        和其他行內留言一起放進這份 review。只有回覆、結論是「只留言」時不另外建一份空的 review。
         """
         event = payload.get("event")
         if event not in REVIEW_EVENTS:
@@ -669,10 +824,16 @@ class ReviewService:
             review = self._load()
             index = self._diff_index(data)
             head = (data.get("round") or {}).get("head_sha") or ""
+            # 回覆 API 只回覆這個 PR 上看得到的留言；被回覆的那一則不在了就照舊當成同一行的留言
+            reply_targets = (
+                {item["id"] for item in self._remote()["comments"] if isinstance(item.get("id"), int)}
+                if supports_reply_api(self._server_version(base, token)) else set()
+            )
 
             inline: List[Dict[str, Any]] = []
             general: List[str] = []
             sent: List[Dict[str, Any]] = []
+            replies: List[Dict[str, Any]] = []
             kept = 0
             for draft in review["drafts"]:
                 text = self._final_body(draft)
@@ -682,13 +843,16 @@ class ReviewService:
                     sent.append(draft)
                     continue
                 lines = index.get((draft.get("path") or "", draft.get("side") or "new"))
-                if lines and draft["line"] in lines:
+                if not (lines and draft["line"] in lines):
+                    kept += 1
+                elif draft.get("reply_to") in reply_targets:
+                    replies.append(draft)
+                else:
                     inline.append({"path": draft["path"], "side": draft.get("side") or "new", "line": draft["line"], "body": text})
                     sent.append(draft)
-                else:
-                    kept += 1
             body = "\n\n".join(part for part in [summary, *general] if part)
-            if event == "COMMENT" and not inline and not body:
+            only_replies = event == "COMMENT" and not inline and not body and bool(replies)
+            if event == "COMMENT" and not inline and not body and not replies:
                 return {"ok": False, "message": "沒有可以送出的內容。"}
             if event == "REQUEST_CHANGES" and not body.strip():
                 # Gitea 規定「要求修改」一定要有說明（只有行內留言不夠），先在這裡擋下，不讓使用者看到 422
@@ -709,10 +873,27 @@ class ReviewService:
                         }
                 except PrMetadataError:
                     pass
-            try:
-                result = create_review(base, target["owner"], target["repo"], self.number, token, event, body, head, inline)
-            except PrMetadataError as exc:
-                return {"ok": False, "message": f"沒有送出。{exc}"}
+            result: Dict[str, Any] = {"id": None, "url": ""}
+            if not only_replies:
+                try:
+                    result = create_review(base, target["owner"], target["repo"], self.number, token, event, body, head, inline)
+                except PrMetadataError as exc:
+                    return {"ok": False, "message": f"沒有送出。{exc}"}
+            # 回覆一則一個請求；review 已經送出了，所以有一則失敗也照樣送其他的，失敗的留在待送出
+            failures: List[Dict[str, Any]] = []
+            for draft in replies:
+                try:
+                    reply_to_comment(
+                        base, target["owner"], target["repo"], self.number, draft["reply_to"], token, self._final_body(draft)
+                    )
+                    sent.append(draft)
+                except PrMetadataError as exc:
+                    failures.append({"id": draft["id"], "message": str(exc)})
+            if only_replies and not any(draft in sent for draft in replies):
+                return {
+                    "ok": False, "reply_failures": failures, "live": self.live(force=True),
+                    "message": "回覆沒有送出：" + "；".join(item["message"] for item in failures[:3]),
+                }
 
             sent_ids = {draft["id"] for draft in sent}
             review["drafts"] = [d for d in review["drafts"] if d.get("id") not in sent_ids]
@@ -725,10 +906,13 @@ class ReviewService:
                         "analyzed_at": analyzed_at, "at": rs.now_iso(),
                     }
             forced = bool(payload.get("force"))
+            replied = len(replies) - len(failures)
             review["submitted"].append(
                 {
                     "at": rs.now_iso(), "round": (data.get("round") or {}).get("number"), "event": event,
                     "review_id": result["id"], "url": result["url"], "comments": len(inline), "head_sha": head,
+                    # 用回覆 API 送出的回覆（不屬於這一份 review；只有回覆時沒有建 review，review_id 是 None）
+                    "replies": replied,
                     # 作者推了新 commit、使用者仍然送出：他看的不是最新的那一版，所以之後不問合併
                     "forced": forced,
                 }
@@ -736,7 +920,8 @@ class ReviewService:
             self._save(review)
             merge = self._merge_offer(target, head) if event == "APPROVED" and not forced else None
             return {
-                "ok": True, "url": result["url"], "event": event, "sent": len(inline), "kept": kept,
+                "ok": True, "url": result["url"], "event": event, "sent": len(inline) + replied,
+                "kept": kept + len(failures), "reply_failures": failures,
                 "merge": merge, "live": self.live(force=True),
             }
 
@@ -984,6 +1169,15 @@ def make_server(
         "/api/hint": service.dismiss_hint,
         "/api/prerun": service.set_prerun,
         "/api/settings": service.set_settings,
+        # 設定的「暫存空間」：現在的樣子（會量大小）、改設定、現在清理
+        "/api/storage": service.storage_status,
+        "/api/storage/settings": service.set_storage,
+        "/api/storage/clean": service.storage_clean,
+        # 設定的「排程預先分析」：現況、改設定、現在試跑一次、專案清單
+        "/api/schedule": service.schedule_status,
+        "/api/schedule/settings": service.set_schedule,
+        "/api/schedule/run": service.schedule_run,
+        "/api/schedule/project": service.set_schedule_project,
         "/api/connect": service.connect,
         "/api/resolve": service.resolve,
         "/api/refresh": service.refresh,
@@ -1035,6 +1229,8 @@ def make_server(
         # -- 回應
         def _send(self, status: int, body: bytes, content_type: str, extra: Optional[Dict[str, str]] = None) -> None:
             self.server.last_seen = time.monotonic()  # type: ignore[attr-defined]
+            if status == 200 and self._authed():
+                service.touch()  # 頁面在用：記下最後使用時間（一小時最多一次）
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
@@ -1160,8 +1356,14 @@ def make_server(
                     self._json(403, {"ok": False, "message": "拒絕存取。"})
                     return
                 # fresh=1：不用 60 秒的快取，重新向 Gitea 讀（按下「送出 review」時，預設結論要以 Gitea 現在的狀態為準）
-                fresh = urllib.parse.parse_qs(parsed.query).get("fresh", [""])[0] == "1"
-                self._json(200, {"ok": True, "live": service.live(force=fresh)})
+                # max_age=<秒>：快取比這個舊才重讀（切回分頁時用 10：使用者可能剛在 Gitea 上解決或回覆了討論）
+                query = urllib.parse.parse_qs(parsed.query)
+                fresh = query.get("fresh", [""])[0] == "1"
+                try:
+                    max_age: Optional[float] = float(query["max_age"][0]) if "max_age" in query else None
+                except ValueError:
+                    max_age = None
+                self._json(200, {"ok": True, "live": service.live(force=fresh, max_age=max_age)})
                 return
             self._text(404, "找不到。")
 

@@ -39,7 +39,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import pr_ai
 import pr_config as cfg
 import pr_state as rs
-from pr_ai_types import AiError, CancelToken, Finished, TextChunk
+from pr_ai_types import AiError, CancelToken, EffortFallback, Finished, TextChunk
 
 THREADS_FILE = "ask_ai.json"
 CONTEXT_DIR = "ask_ai"
@@ -59,6 +59,7 @@ PREVIEW_CACHE_SIZE = 16
 # 這些原因的下一步是到「設定」改（換 token、選一家、換模型、改網址、調低內容上限）：頁面在錯誤下面放「打開設定」
 SETTINGS_CAUSES = frozenset({
     "not_configured", "not_selected", "unknown_provider", "auth", "model_not_found", "too_long", "bad_url", "redirected",
+    "effort_rejected",
 })
 # 追問時，先前沒有回答完的那一輪後面加上這一句，免得 AI 以為那是完整的回答
 PARTIAL_NOTE = "（這個回答沒有完成）"
@@ -104,6 +105,7 @@ def _public_manifest(manifest: Dict[str, Any]) -> Dict[str, Any]:
         "omitted": [str(label) for label in manifest.get("omitted") or []],
         "redactions": int(redactions.get("count") or 0),
         "summary": [str(line) for line in manifest.get("summary") or []],
+        "no_full_files": manifest.get("no_full_files") is True,
     }
 
 
@@ -139,6 +141,7 @@ class AskService:
         is_current: Callable[[Dict[str, Any], Dict[str, Any]], bool],
         stale_message: str,
         diff_index: Callable[[Dict[str, Any]], Dict[Tuple[str, str], Dict[int, str]]],
+        projects: Optional[Callable[[], List[Dict[str, Any]]]] = None,
     ) -> None:
         self._state_dir = state_dir
         self._project_id = project_id
@@ -147,6 +150,8 @@ class AskService:
         self._is_current = is_current
         self._stale_message = stale_message
         self._diff_index = diff_index
+        # 用過的每個專案（設定面板的「每個專案問哪一家」）：[{"id", "name", "path"}]，由呼叫端從專案清單整理
+        self._projects = projects
         self._lock = threading.RLock()  # 問答檔與「回答中」的登記
         self._running: Dict[str, CancelToken] = {}
         self._previews: "OrderedDict[str, Tuple[float, Any]]" = OrderedDict()
@@ -308,6 +313,8 @@ class AskService:
                 "n": turn.get("n"), "question": str(turn.get("question") or ""), "answer": str(turn.get("answer") or ""),
                 "status": status, "provider": str(turn.get("provider") or ""),
                 "provider_name": str(turn.get("provider_name") or ""), "model": str(turn.get("model") or ""),
+                # 這一輪用的 Effort（空字串＝照預設）；模型不收而改用預設再問時，effort_fallback 是原本選的那一級
+                "effort": str(turn.get("effort") or ""), "effort_fallback": str(turn.get("effort_fallback") or ""),
                 "stop_reason": str(turn.get("stop_reason") or ""), "stop_label": str(turn.get("stop_label") or ""),
                 "error": error, "at": str(turn.get("at") or ""),
                 "files": [str(path) for path in turn.get("files") or []],
@@ -358,18 +365,41 @@ class AskService:
             return base
         base["selected"] = status["selected"]
         base["providers"] = [
-            {key: row.get(key) for key in ("id", "name", "transport", "configured", "ready", "missing", "model")}
+            {key: row.get(key) for key in ("id", "name", "transport", "configured", "ready", "missing", "model", "effort", "efforts")}
             for row in status["providers"]
         ]
         return base
+
+    def _project_rows(self) -> List[Dict[str, Any]]:
+        """設定面板的「每個專案問哪一家」：用過的每個專案、選了哪一家；這個專案排第一並標明。"""
+        try:
+            listed = list(self._projects()) if self._projects else []
+        except Exception:  # noqa: BLE001 - 讀不到專案清單只影響這一份清單
+            listed = []
+        rows = [
+            {"id": item["id"], "name": item.get("name") or "", "path": item.get("path") or "",
+             "current": item["id"] == self._project_id, "provider": pr_ai.chosen_provider(item["id"])}
+            for item in listed if isinstance(item, dict) and isinstance(item.get("id"), str)
+        ]
+        rows.sort(key=lambda row: not row["current"])
+        return rows
 
     def status(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
         """設定面板的完整狀態：每一家連接了沒、網址、模型、命令列工具裝了沒與版本。不含任何 token。"""
         status = pr_ai.provider_status(self._project_id or None, check_cli=True)
         default, low, high = pr_ai.LIMITS["max_context_tokens"]
+        projects = self._project_rows()
+        names = {row["id"]: row["name"] for row in projects}
+        for row in status["providers"]:
+            # 每一家底下寫「正在用的專案」：選同一家的專案共用這一組模型與 Effort
+            row["used_by"] = [names[pid] for pid in pr_ai.projects_using(row["id"]) if pid in names]
+        timeout_default, timeout_low, timeout_high = pr_ai.LIMITS["timeout_seconds"]
         return {
             "ok": True, "project": bool(self._project_id), "selected": status["selected"], "providers": status["providers"],
-            "limits": {"max_context_tokens": {"default": default, "min": low, "max": high}},
+            "projects": projects,
+            "limits": {"max_context_tokens": {"default": default, "min": low, "max": high},
+                       "timeout_seconds": {"default": timeout_default, "min": timeout_low, "max": timeout_high,
+                                           "choices": list(pr_ai.TIMEOUT_CHOICES)}},
             # token 存在哪裡（鑰匙圈，或改用檔案時的那個檔）：設定面板照實寫
             "store": cfg.store_label(cfg.load_config()),
             "max_question": MAX_QUESTION_CHARS,
@@ -402,8 +432,13 @@ class AskService:
             fields["token"] = ""
         elif isinstance(payload.get("token"), str) and payload["token"].strip():
             fields["token"] = payload["token"]
-        if "max_context_tokens" in payload:
-            fields["max_context_tokens"] = payload["max_context_tokens"]
+        for key in ("max_context_tokens", "timeout_seconds"):
+            if key in payload:
+                fields[key] = payload[key]
+        if "effort" in payload:
+            if not isinstance(payload["effort"], str):
+                return {"ok": False, "message": "設定的格式不對。"}
+            fields["effort"] = payload["effort"]
         try:
             row = pr_ai.save_provider(provider_id, **fields)
         except AiError as exc:
@@ -421,17 +456,24 @@ class AskService:
         provider_id = payload.get("id")
         if not isinstance(provider_id, str):
             return {"ok": False, "message": "不認得這一家。"}
-        return {"ok": True, **pr_ai.list_models(provider_id)}
+        return {"ok": True, **pr_ai.list_models(provider_id, refresh=payload.get("refresh") is True)}
 
     def choose(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """這個專案要問哪一家（``provider`` 是 None 代表回到「還沒選」）。只記這個專案，別的專案各自選。"""
-        if not self._project_id:
+        """某個專案要問哪一家（``provider`` 是 None 代表回到「還沒選」）。每個專案各自選。
+
+        ``project`` 省略時是這個專案；給了的話只能是「用過的專案」清單上的（設定面板的「每個專案問哪一家」），
+        不能替清單以外的任何資料夾指定要送到哪裡。
+        """
+        project_id = payload.get("project", self._project_id)
+        if project_id != self._project_id and not any(row["id"] == project_id for row in self._project_rows()):
+            return {"ok": False, "message": "只能替用過的專案選。"}
+        if not isinstance(project_id, str) or not project_id:
             return {"ok": False, "message": "認不出這個專案，沒辦法記住要問哪一家。"}
         provider_id = payload.get("provider")
         if provider_id is not None and not isinstance(provider_id, str):
             return {"ok": False, "message": "不認得這一家。"}
         try:
-            pr_ai.choose_provider(self._project_id, provider_id)
+            pr_ai.choose_provider(project_id, provider_id)
         except AiError as exc:
             return {"ok": False, "message": str(exc)}
         with self._lock:
@@ -668,7 +710,8 @@ class AskService:
             events = pr_ai.ask(self._project_id, request, cancel)  # 設定有問題時在這裡丟出，還沒送出任何東西
             turn = {
                 "question": question, "answer": "", "status": "running", "provider": choice["id"],
-                "provider_name": choice["name"], "model": choice["model"], "at": rs.now_iso(), "files": added,
+                "provider_name": choice["name"], "model": choice["model"], "effort": choice.get("effort") or "",
+                "at": rs.now_iso(), "files": added,
             }
             self._start_turn(thread_id, thread is None, stored, prepared, data, turn, extended=bool(added) and thread is not None)
             emit({"type": "start", "thread": self._summary(thread_id, data)})
@@ -679,6 +722,10 @@ class AskService:
                         parts.append(event.text)
                     elif isinstance(event, Finished):
                         turn.update(status="done", stop_reason=event.stop_reason, stop_label=event.stop_label)
+                    elif isinstance(event, EffortFallback):
+                        # 模型不收選的那一級：已經改用預設再問一次，回答上方要註明
+                        turn.update(effort_fallback=event.effort, effort="")
+                        parts.clear()
                     emit(event.to_dict())
             finally:
                 turn["answer"] = "".join(parts)

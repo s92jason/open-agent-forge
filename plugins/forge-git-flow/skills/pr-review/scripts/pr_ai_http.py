@@ -81,9 +81,13 @@ _BILLING_HINTS = (
     "quota_exceeded", "exceeded your current quota", "insufficient balance", "payment_required", "billing",
 )
 _MODEL_HINTS = ("model_not_found", "does not exist", "not found", "unknown model", "invalid model", "no such model")
+# 推理強度被拒：參數名或欄位名出現在 400／422 的訊息裡（各家的說法見 references/ai-providers.md）。
+# 只在請求帶了 Effort 時才當成這個原因（pr_ai 會改用預設再問一次），沒帶時照一般的 400 處理
+_EFFORT_HINTS = ("reasoning_effort", "reasoning effort", "reasoning.effort", "output_config.effort", "effort")
 
 
-def classify_error(status: Optional[int], err_type: str = "", code: str = "", message: str = "") -> Tuple[str, str]:
+def classify_error(status: Optional[int], err_type: str = "", code: str = "", message: str = "",
+                   effort_sent: bool = False) -> Tuple[str, str]:
     """把錯誤翻成 ``(原因代碼, 白話)``。
 
     比對依據：各家官方文件的錯誤頁（Anthropic 的 error type、OpenAI 的 error code、DeepSeek／OpenRouter 的 402 等），
@@ -114,6 +118,8 @@ def classify_error(status: Optional[int], err_type: str = "", code: str = "", me
             return "model_not_found", "沒有這個模型，或這個帳號不能用它。請檢查模型名稱。"
         return "bad_url", "網址不對：服務找不到這個路徑。請確認網址填到 /v1 這一層（照設定欄位的提示）。"
     if status in (400, 422) or err_type == "invalid_request_error":
+        if effort_sent and has(_EFFORT_HINTS):
+            return "effort_rejected", "這個模型不收選的那一級 Effort。"
         if mentions_model and has(_MODEL_HINTS):
             return "model_not_found", "沒有這個模型，或這個帳號不能用它。請檢查模型名稱。"
         if "api key" in lowered or "api_key" in lowered:
@@ -177,7 +183,7 @@ def _raise_http_error(exc: urllib.error.HTTPError, conn: Connection) -> None:
             err_type, code, message = _error_fields(json.loads(text))
         except (ValueError, RecursionError):
             err_type, code, message = "", "", text
-        cause, plain = classify_error(exc.code, err_type, code, message)
+        cause, plain = classify_error(exc.code, err_type, code, message, effort_sent=bool(conn.effort))
         raise AiError(cause, f"{plain}（HTTP {exc.code}）", detail=short_detail(message or text, conn.secrets),
                       status=exc.code, secrets=conn.secrets) from exc
     finally:
@@ -371,8 +377,9 @@ def _json_data(data: str, conn: Connection) -> Dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _get_json(conn: Connection, url: str) -> Any:
-    response = _open(conn, url, None)
+def _get_json(conn: Connection, url: str, payload: Optional[Dict[str, Any]] = None) -> Any:
+    """讀一個 JSON 回應（給了 ``payload`` 就用 POST 送出）。"""
+    response = _open(conn, url, payload)
     try:
         body = response.read(_MAX_JSON_BODY)
     except (OSError, ValueError, http.client.HTTPException) as exc:
@@ -412,13 +419,30 @@ def anthropic_payload(conn: Connection, request: ChatRequest) -> Dict[str, Any]:
             messages.append({"role": "assistant", "content": [{"type": "text", "text": answer}]})
     # 最後一個使用者訊息放一個斷點：下一次追問時，到這裡為止的前綴都能從快取讀
     messages[-1]["content"][-1]["cache_control"] = dict(_CACHE)
-    return {
+    payload: Dict[str, Any] = {
         "model": conn.model,
         "max_tokens": int(conn.max_output_tokens),
         "stream": True,
         "system": [{"type": "text", "text": request.system}],
         "messages": messages,
     }
+    _add_effort(conn, payload)
+    return payload
+
+
+def _add_effort(conn: Connection, payload: Dict[str, Any]) -> None:
+    """把 Effort 放進請求（照那一列的 ``effort_style``）；照預設（空字串）時什麼都不送，和沒有這個設定時一樣。"""
+    if not conn.effort:
+        return
+    style = conn.provider.effort_style
+    if style == "output_config":
+        # Anthropic：請求最上層的 output_config.effort（GA，不用 beta 標頭）
+        payload["output_config"] = {"effort": conn.effort}
+    elif style == "reasoning_effort":
+        payload["reasoning_effort"] = conn.effort
+    elif style == "reasoning_object":
+        # OpenRouter：統一的 reasoning 物件
+        payload["reasoning"] = {"effort": conn.effort}
 
 
 def stream_anthropic(conn: Connection, request: ChatRequest, cancel: Optional[CancelToken] = None) -> Iterator[Any]:
@@ -482,6 +506,7 @@ def openai_payload(conn: Connection, request: ChatRequest) -> Dict[str, Any]:
     payload: Dict[str, Any] = {"model": conn.model, "stream": True, "messages": messages}
     if conn.provider.stream_usage:
         payload["stream_options"] = {"include_usage": True}
+    _add_effort(conn, payload)
     return payload
 
 
@@ -498,7 +523,8 @@ def stream_openai(conn: Connection, request: ChatRequest, cancel: Optional[Cance
         if payload.get("error"):  # OpenRouter 等服務在串流中途出錯時，HTTP 仍是 200，錯誤放在資料裡
             err_type, code, message = _error_fields(payload)
             status = payload["error"].get("code") if isinstance(payload["error"], dict) else None
-            cause, plain = classify_error(status if isinstance(status, int) else None, err_type, code, message)
+            cause, plain = classify_error(status if isinstance(status, int) else None, err_type, code, message,
+                                          effort_sent=bool(conn.effort))
             raise AiError(cause, plain, detail=short_detail(message, conn.secrets),
                           partial=state["emitted"], secrets=conn.secrets)
         if isinstance(payload.get("usage"), dict):
@@ -531,9 +557,9 @@ def stream_openai(conn: Connection, request: ChatRequest, cancel: Optional[Cance
 # --------------------------------------------------------------------------- 模型清單
 
 
-def list_models(conn: Connection) -> List[Dict[str, str]]:
-    """向服務查模型清單，回傳 ``[{"id", "name"}]``。失敗時丟出 :class:`AiError`（呼叫端可以改讓使用者自己填）。"""
-    models: List[Dict[str, str]] = []
+def list_models(conn: Connection) -> List[Dict[str, Any]]:
+    """向服務查模型清單，回傳 ``[{"id", "name", "efforts"?}]``（查得到級別的才有 efforts）。失敗時丟出 :class:`AiError`（呼叫端可以改讓使用者自己填）。"""
+    models: List[Dict[str, Any]] = []
     if conn.provider.transport == "anthropic":
         after = ""
         for _ in range(10):  # 每頁最多 1000 個，十頁綽綽有餘
@@ -544,7 +570,11 @@ def list_models(conn: Connection) -> List[Dict[str, str]]:
                 raise AiError("bad_response", "模型清單的格式看不懂。", secrets=conn.secrets)
             for item in data:
                 if isinstance(item, dict) and isinstance(item.get("id"), str):
-                    models.append({"id": item["id"], "name": str(item.get("display_name") or item["id"])})
+                    entry = {"id": item["id"], "name": str(item.get("display_name") or item["id"])}
+                    efforts = _anthropic_efforts(item)
+                    if efforts is not None:
+                        entry["efforts"] = efforts
+                    models.append(entry)
             if not (isinstance(payload, dict) and payload.get("has_more") and payload.get("last_id")):
                 break
             after = str(payload["last_id"])
@@ -553,10 +583,101 @@ def list_models(conn: Connection) -> List[Dict[str, str]]:
     items = payload.get("data") if isinstance(payload, dict) else payload
     if not isinstance(items, list):
         raise AiError("bad_response", "模型清單的格式看不懂。", secrets=conn.secrets)
+    read_efforts = _EFFORT_READERS.get(conn.provider.effort_lookup)
     for item in items:
         if isinstance(item, dict) and isinstance(item.get("id"), str):
-            models.append({"id": item["id"], "name": str(item.get("name") or item["id"])})
+            entry: Dict[str, Any] = {"id": item["id"], "name": str(item.get("name") or item["id"])}
+            efforts = read_efforts(item) if read_efforts else None
+            if efforts is not None:
+                entry["efforts"] = _in_order(efforts, conn.provider.efforts)
+            models.append(entry)
+    if conn.provider.effort_lookup == "ollama":
+        _ollama_efforts(conn, models)
     return sorted(models, key=lambda item: item["id"])
+
+
+def _anthropic_efforts(item: Dict[str, Any]) -> Optional[List[str]]:
+    """Models API 的模型物件裡 ``capabilities.effort``：``{"supported": true, "low": {"supported": true}, …}``。
+    回傳支援的級別（不支援 Effort 時是空的）；沒有 capabilities（舊的回應）時回傳 None，頁面改列文件上的全部級別。"""
+    capabilities = item.get("capabilities")
+    if not isinstance(capabilities, dict) or not isinstance(capabilities.get("effort"), dict):
+        return None
+    effort = capabilities["effort"]
+    if effort.get("supported") is not True:
+        return []
+    return [level for level in ("low", "medium", "high", "xhigh", "max") if _obj(effort.get(level)).get("supported") is True]
+
+
+def _strings(value: Any) -> Optional[List[str]]:
+    """字串陣列才算數；其他（沒寫、格式不對）回傳 None。"""
+    if not isinstance(value, list):
+        return None
+    return [item for item in value if isinstance(item, str) and item]
+
+
+def _xai_efforts(item: Dict[str, Any]) -> Optional[List[str]]:
+    """xAI 模型清單的 ``capabilities.reasoning_effort``：模型收的值（``capabilities`` 是選填，沒寫時回傳 None）。"""
+    capabilities = item.get("capabilities")
+    if not isinstance(capabilities, dict) or "reasoning_effort" not in capabilities:
+        return None
+    return _strings(capabilities["reasoning_effort"]) or []
+
+
+def _deepseek_efforts(item: Dict[str, Any]) -> Optional[List[str]]:
+    """DeepSeek 模型清單的 ``effort.supported_levels``（不含 none；資訊不明時整個 ``effort`` 會省略）。"""
+    effort = item.get("effort")
+    return _strings(effort.get("supported_levels")) if isinstance(effort, dict) else None
+
+
+def _openrouter_efforts(item: Dict[str, Any]) -> Optional[List[str]]:
+    """OpenRouter 模型清單的 ``reasoning``：``supported_efforts`` 是 null 代表全部都收（回傳 None，列文件上的全部級別）；
+    沒有 ``reasoning`` 或沒有 ``supported_efforts`` 代表不開放選 Effort；``mandatory`` 是 true 的模型不能關推理，不列 none。"""
+    reasoning = item.get("reasoning")
+    if not isinstance(reasoning, dict) or "supported_efforts" not in reasoning:
+        return []
+    if reasoning["supported_efforts"] is None:
+        return None
+    levels = _strings(reasoning["supported_efforts"]) or []
+    return [level for level in levels if not (reasoning.get("mandatory") is True and level == "none")]
+
+
+_EFFORT_READERS = {"xai": _xai_efforts, "deepseek": _deepseek_efforts, "openrouter": _openrouter_efforts}
+_OLLAMA_SHOW_LIMIT = 40  # 本機服務，一個模型問一次；模型太多時後面的照文件上的級別
+
+
+def _ollama_efforts(conn: Connection, models: List[Dict[str, Any]]) -> None:
+    """Ollama 的級別名稱由模型自己定義，寫在原生 API ``POST /api/show`` 的 ``thinking.values``（不在 ``/v1`` 底下）。
+
+    - 字串：模型收的名稱（另外有 false 就加上 none）
+    - 只有 ``[false]``：不支援思考，選單只剩「照預設」
+    - 只有開關（true／false）或沒寫：回傳 None，列文件上的級別（認得的名稱都當成開、none 當成關）
+    一個模型查不到不影響其他的。
+    """
+    base = conn.base_url.rstrip("/")
+    root = base[:-3] if base.endswith("/v1") else base
+    url = root + "/api/show"
+    if url_origin(url) is None or url_origin(url) != url_origin(conn.base_url):
+        return
+    for entry in models[:_OLLAMA_SHOW_LIMIT]:
+        try:
+            shown = _get_json(conn, url, {"model": entry["id"]})
+        except AiError:
+            continue
+        thinking = shown.get("thinking") if isinstance(shown, dict) else None
+        values = thinking.get("values") if isinstance(thinking, dict) else None
+        if not isinstance(values, list):
+            continue
+        names = [value for value in values if isinstance(value, str) and value]
+        if names:
+            entry["efforts"] = (["none"] if False in values and "none" not in names else []) + names
+        elif values == [False]:
+            entry["efforts"] = []
+
+
+def _in_order(levels: List[str], known: Tuple[str, ...]) -> List[str]:
+    """照供應者表的順序排（由低到高），表上沒有的名稱接在後面；重複的只留一個。"""
+    unique = list(dict.fromkeys(levels))
+    return sorted(unique, key=lambda level: (known.index(level) if level in known else len(known), unique.index(level)))
 
 
 STREAMERS = {"anthropic": stream_anthropic, "openai": stream_openai}

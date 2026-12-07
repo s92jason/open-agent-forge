@@ -6,10 +6,10 @@ description: |
   使用者可以在頁面上忽略或採用 AI 的意見、在任何一行寫留言、回覆既有的留言，確認後一次送出成 Gitea 上的一份 review，核准後還能在頁面上直接合併；
   頁面也會顯示 PR 上既有的留言，Gitea 1.26 以上還可以直接解決討論。支援作者補 commit 後的下一輪 review
   （標出哪些檔案、哪幾行是這一輪改的），也可以一次列出並預先分析所有等我 review 的 PR，
-  或交給排程把每個用過的專案都先分析好。頁面上還可以對某一行（或一段）、某個檔案、某一則 AI 意見或整個 PR 問 AI（使用者自己連接的供應者），可以另外附上相關的檔案，回答只有自己看得到。
+  或交給排程把每個用過的專案都先分析好（macOS 可以在設定頁直接設時間，選 Claude Code、Codex 或 Copilot 在背景跑）。頁面上還可以對某一行（或一段）、某個檔案、某一則 AI 意見或整個 PR 問 AI（使用者自己連接的供應者），可以另外附上相關的檔案，回答只有自己看得到。
   不切換分支、不 commit、不 push；留言與合併只在使用者於頁面上按下按鈕時才會送到 Gitea。
   當使用者說「幫我 review PR 128」「review 這個 PR ＜網址＞」「看一下這個 pull request」「PR 有新的 commit，再看一次」
-  「有哪些 PR 等我 review」「把等我看的 PR 先跑一遍」「每天早上先幫我跑好」「預跑改成 9 點」「預跑設定是什麼」「這個 PR 不用再預跑」時使用。
+  「有哪些 PR 等我 review」「把等我看的 PR 先跑一遍」「每天早上先幫我跑好」「預跑改成 9 點」「預跑改用 Codex 跑」「預跑設定是什麼」「這個 PR 不用再預跑」時使用。
 allowed-tools: Bash(git:*) Bash(python3:*) Read Write Grep Glob
 metadata:
   keywords: "pr-review, PR, pull request, code review, 程式碼審查, review PR, Gitea, 閱讀順序, 分組, 導讀, 留言, comment, 二次 review, 回覆, 解決討論, pending, 等我 review, 預跑, 問 AI, ask AI"
@@ -23,9 +23,10 @@ metadata:
 - 「這個 PR 改很多檔案，幫我排個閱讀順序」
 - 「作者補 commit 了，PR 128 再看一次」
 - 「有哪些 PR 等我 review」「把等我看的 PR 先跑一遍」→ 見「等我 review 的 PR（pending 模式）」
-- 「每個工作天早上 8:30 預跑」「預跑改成 9 點」「不要預跑了」「預跑設定是什麼」「這個專案不要預跑」「PR 128 不用再預跑」
+- 「每個工作天早上 8:30 預跑」「預跑改成 9 點」「預跑改用 Codex 跑」「不要預跑了」「預跑設定是什麼」「這個專案不要預跑」「PR 128 不用再預跑」
   「這個專案的 PR 都要預跑」「預跑最多 20 個」，或參數是 `prerun` → 見「排程預跑（prerun 模式）」
 - 「review second 的 PR 128」「另一台 Gitea 的 128」→ 專案有不只一個來源，見「專案有不只一個來源」
+- 「清理 pr-review 的暫存」「暫存佔多少」「暫存保留改成 7 天」「這個專案不要建立完整檔案」→ 見「暫存與自動清理」
 
 ## Non-trigger cues
 - 要 review 的是**自己手上的分支**（還沒開 PR）→ 用 `branch-diff-code-review`
@@ -96,6 +97,8 @@ python3 "$SKILL_DIR/scripts/pr_review.py" prepare <PR 編號或網址> [--base <
 | `previous_head`、`round_changes` | 第 2 輪以後才有值。`round_changes` 的形狀是 `{"new": 1, "changed": 2, "unchanged": 9, "dropped": ["路徑"]}`：相較上一輪，新增、有新變更、沒變的檔案各幾個，以及已經不在變更裡的檔案 |
 | `stats` | `files`（全部變更檔案）、`reviewable`（納入審查的）、`skipped`（沒納入的與原因）、`additions`、`deletions`、`token_estimate`、`chunks` |
 | `paths` | 後面各步驟要讀寫的路徑 |
+| `worktree_off` | 這個專案設成「不建立完整檔案」：`paths.worktree` 一定是 null，Step 3 改用 `git show` 逐檔讀（見「暫存與自動清理」） |
+| `cleanup` | 這次順手清掉的暫存（`summary` 是一句白話、`removed` 是清了哪些、`freed_bytes` 是釋出多少）；沒有清任何東西時是 null |
 | `notes` | 要轉告使用者的事 |
 
 ### Step 2 — 同一個 head 自動沿用
@@ -104,7 +107,8 @@ python3 "$SKILL_DIR/scripts/pr_review.py" prepare <PR 編號或網址> [--base <
 ### Step 3 — 審查
 1. 讀 `paths.pr_description`（作者的意圖，以及**全部變更檔案的清單**），再依序讀 `paths.chunks_dir` 底下、`paths.chunks` 列出的每個檔案。
    chunk 裡標示「省略了 N 行」的大檔案，需要時到 worktree 讀完整內容。
-2. 需要上下文時，到 `paths.worktree` 用 Read／Grep 看 PR head 版本的完整檔案與呼叫端；`paths.worktree` 為 null 時改用 `git show "<head_sha>:<path>"`（整個參數要加引號，zsh 才不會把冒號後面的字當成修飾符）。
+2. 需要上下文時，到 `paths.worktree` 用 Read／Grep 看 PR head 版本的完整檔案與呼叫端；`paths.worktree` 為 null 時改用 `git show "<head_sha>:<path>"`（整個參數要加引號，zsh 才不會把冒號後面的字當成修飾符），
+   找呼叫端改用 `git grep -n "<名稱>" "<head_sha>"`（只讀 PR 那一版，不切分支）。
    搜尋時把範圍限定在 `paths.worktree`：從 repo 根目錄搜尋，會同時搜到使用者目前分支的版本與 PR 的版本。
 3. 審查標準沿用 `branch-diff-code-review`：
    - `$SKILL_DIR/../branch-diff-code-review/references/review-checklist.md`
@@ -167,6 +171,9 @@ pr-review 的程式更新過的話，`serve` 會自動把還在執行的舊服�
 4. 頁面已經開啟；一句話說明可以做什麼：「AI 的意見可以採用或忽略，點行號可以寫自己的留言，既有的留言可以回覆，寫完按右上角的送出」。
    第 2 輪以後多說一句：「頁面先只顯示你上次 review 之後的變更，右上角可以切回全部」
 5. `prepare` 的 `notes` 裡需要使用者知道的事（一句白話），以及 `ingest` 還沒解決的 `warnings`
+6. `prepare` 的 `worktree_off` 是 true 時加一句：「這個專案設定成不建立完整檔案，這次是逐檔取出來讀的，可能少看呼叫端。」
+7. `prepare` 或 `serve` 的 `cleanup` 不是 null 時，用一句白話轉述它的 `summary`（例如「順手清掉 2 個已合併 PR 的暫存，釋出約 0.9 GB」）。
+   不要列出清了哪些路徑，也不要問使用者要不要清（已經照他的設定清了）
 
 ---
 
@@ -195,7 +202,7 @@ pr-review 的程式更新過的話，`serve` 會自動把還在執行的舊服�
 ```bash
 python3 "$SKILL_DIR/scripts/pr_review.py" pending [--all]
 ```
-這個指令只發唯讀的 API 請求，不抓 PR、不寫任何檔。`ok` 為 false 而且 `cause` 是 `not_connected` 時，
+這個指令只發唯讀的 API 請求，不抓 PR；唯一會寫的是記下哪些 PR 已經合併或關閉（暫存清理用）。`ok` 為 false 而且 `cause` 是 `not_connected` 時，
 告訴使用者「先 review 任何一個 PR，在頁面最上方連接 Gitea，之後就能列出來」，然後停止。
 
 | 欄位 | 意義 |
@@ -228,7 +235,7 @@ python3 "$SKILL_DIR/scripts/pr_review.py" pending [--all]
 
 | 設定 | 存在哪裡 | 怎麼改 |
 |---|---|---|
-| 幾點跑、星期幾跑 | 排程本身 | 使用者用說的，見「建立、修改、停用排程」 |
+| 幾點跑、星期幾跑、用哪個工具跑 | macOS：設定頁的排程（這台電腦的設定，系統排程照它產生）；其他：環境的排程 | 「設定」→「排程預先分析」或 `schedule`；用環境的排程時見「建立、修改、停用排程」 |
 | 要預先分析哪些專案 | 這台電腦的清單 | review 頁面右上角「設定」→「排程預先分析」的「這個專案」，或 `prerun on`／`off` |
 | 整體的範圍：只跑請我 review 的與我 review 過的（預設），或再加上其他人開的 PR | 這台電腦的設定 | 「設定」→「排程預先分析」的「所有專案」，或 `prerun --scope mine`／`all` |
 | 這個專案自己的範圍（蓋過整體的；沒設就照整體的） | 這台電腦的清單 | 「設定」→「排程預先分析」的「這個專案預先分析哪些 PR」，或 `prerun --project-scope mine`／`all`／`inherit` |
@@ -258,6 +265,9 @@ python3 "$SKILL_DIR/scripts/pr_review.py" prerun --scope all              # 整�
 python3 "$SKILL_DIR/scripts/pr_review.py" prerun --other-drafts on        # 其他人的草稿也跑；off 是不跑
 python3 "$SKILL_DIR/scripts/pr_review.py" prerun --limit 20               # 排程一次最多 20 個（所有專案加起來）；none 是不限
 python3 "$SKILL_DIR/scripts/pr_review.py" prerun --new-projects off       # 之後新記下的專案先不要預先分析；on 是要
+python3 "$SKILL_DIR/scripts/pr_review.py" schedule                        # 設定頁的排程：設定、下次執行、最近幾次（macOS）
+python3 "$SKILL_DIR/scripts/pr_review.py" schedule on --days weekdays --times 08:30,13:30   # 開啟；off 是關掉（其他設定留著）
+python3 "$SKILL_DIR/scripts/pr_review.py" schedule --runner codex --model default --effort high   # 用哪個工具跑；default 是工具的預設
 ```
 這個指令只讀寫這台電腦上的設定，不發任何網路請求。專案有不只一個來源時，`--pr` **一定要加 `--remote`**：
 使用者說的 PR 剛列在 pending 的清單上，就用那一列的 `remote`；不知道是哪一個時，只給編號會回 `ambiguous_remote` 與 `candidates`，
@@ -273,7 +283,7 @@ python3 "$SKILL_DIR/scripts/pr_review.py" prerun --new-projects off       # 之�
 
 | 使用者說 | 做法 |
 |---|---|
-| 「預跑設定是什麼」「預跑哪些專案」 | 執行 `prerun`，並查出排程的時間。回報：時間、整體的範圍、其他人的草稿跑不跑、排程一次總共最多幾個（所有專案加起來）、新專案的預設、每個專案開或關與它的範圍（專案自己設的要註明；資料夾不在了的要註明），以及標成不用再預跑的 PR |
+| 「預跑設定是什麼」「預跑哪些專案」 | 執行 `prerun`，並查出排程的時間（先看 `schedule`：設定頁的排程開著就用它的 `settings`、`next_run` 與 `recent`；沒開才查環境的排程）。回報：時間（設定頁的排程另外說用哪個工具跑、上一次的結果）、整體的範圍、其他人的草稿跑不跑、排程一次總共最多幾個（所有專案加起來）、新專案的預設、每個專案開或關與它的範圍（專案自己設的要註明；資料夾不在了的要註明），以及標成不用再預跑的 PR |
 | 「這個專案不要預跑」「這個專案也要預跑」 | 在那個專案執行 `prerun off`／`prerun on` |
 | 「預跑也包含其他人開的 PR」「只跑請我 review 的」（沒說哪個專案） | `prerun --scope all`／`prerun --scope mine` |
 | 「這個專案的 PR 都要預跑」「這個專案只跑請我看的」「這個專案照預設就好」 | 在那個專案執行 `prerun --project-scope all`／`mine`／`inherit` |
@@ -281,12 +291,21 @@ python3 "$SKILL_DIR/scripts/pr_review.py" prerun --new-projects off       # 之�
 | 「其他人的草稿也要預跑」「草稿不用跑」 | `prerun --other-drafts on`／`off` |
 | 「預跑最多 20 個」「預跑不要設上限」 | `prerun --limit 20`／`prerun --limit none` |
 | 「新專案先不要預跑」「新專案也要預跑」 | `prerun --new-projects off`／`prerun --new-projects on` |
-| 「每個工作天早上 8:30 預跑」「預跑改成 9 點」「不要預跑了」 | 建立、修改、停用排程 |
+| 「每個工作天早上 8:30 預跑」「預跑改成 9 點」「不要預跑了」 | 先執行 `schedule`：`settings.enabled` 是 true 就改設定頁的排程（`schedule --days`／`--times`／`off`）；不是的話，macOS 上建議改用設定頁的排程並給出對應的指令（使用者同意才執行），使用者想用環境的排程時，見「建立、修改、停用排程」 |
+| 「預跑改用 Codex 跑」「預跑用 opus」 | `schedule --runner codex`／`schedule --model opus`（設定頁的排程開著時才有作用；環境的排程用的是那個環境自己） |
 
 每次改完，用一句白話回報改成了什麼（例如「好了，這個專案之後會連其他人開的 PR 一起預先分析，其他專案照整體的設定」）。
 
+#### 設定頁的排程（macOS）
+使用者可以在 review 頁面的「設定」→「排程預先分析」設定星期、時間（可以多個）、用哪個工具跑（Claude Code、Codex、GitHub Copilot）、模型與 Effort，
+也可以按「現在試跑一次」。pr-review 照設定寫好系統排程，到點叫那個工具在背景照下面「排程執行時」那一節做；用工具自己的登入，額度算在那個帳號。
+電腦睡著時錯過的那一次，醒來會補跑；關機就跳過。工具表、權限、紀錄與排程沒跑時怎麼查，見 `references/schedule.md`。
+
+`prepare`／`serve` 的輸出有 `schedule_on`。它是 true、而且環境的排程工具裡有名稱是 `pr-review-prerun`、啟用中的排程時，
+**停用那個排程**，用一句話告訴使用者「設定頁的排程已經開著，桌面版的 pr-review-prerun 停用了，免得跑兩次」。
+
 #### 建立、修改、停用排程
-排程由使用者所在的環境提供（例如 Claude 桌面版的排程工作）。本 skill 只規定它的名稱與內容：
+沒有用設定頁的排程（其他系統，或使用者想用桌面版的排程工作）時，排程由使用者所在的環境提供。本 skill 只規定它的名稱與內容：
 
 - **名稱**固定用 `pr-review-prerun`，之後才找得到它來修改。**內容**只有一句：執行 `/pr-review prerun`。
   排程裡除了時間，不寫任何個人設定，也不寫專案資料夾。
@@ -330,9 +349,11 @@ python3 "$SKILL_DIR/scripts/pr_review.py" prerun --new-projects off       # 之�
 | `prerun` | 套用的整體設定：`other_drafts`（其他人的草稿要不要跑）與 `limit`（排程一次最多幾個，所有專案加起來算；`null` 是不限） |
 | `projects` | 這一次要預先分析的專案（`prerun` 開著、資料夾還在的），照 `prerun` 清單的順序：`name`、`path`、`scope`（同 pending）、`connected`（有沒有至少一個來源連上）、`message`（沒連上或讀不到時的原因）、`sources`、`pulls`、`notes`（同 pending；`pulls[].not_run` 已經套用所有專案加起來的上限） |
 | `todo` | 這一次要分析的 PR，已經跨專案排好、取到上限為止，每一項是 `{"name", "path", "remote", "number"}` |
+| `cleanup` | 排好之後順手清掉的暫存（所有用過的專案；`todo` 裡的 PR 不動），同 `prepare` 的 `cleanup`；沒有清任何東西時是 null |
 | `notes` | 整體要讓使用者知道的事：資料夾不在了的專案、所有專案加起來超過上限而這次沒跑的有幾個 |
 
 排程執行時沒有人可以回答問題，所以：`todo` 照跑、不問要不要全部跑（上限已經由腳本套用）；太大的 PR 跳過並寫在清單裡；不開頁面，最後只留下那張清單。
+`cleanup` 不是 null 時，在清單最後用一句白話轉述它的 `summary`。
 
 ---
 
@@ -349,22 +370,34 @@ python3 "$SKILL_DIR/scripts/pr_review.py" prerun --new-projects off       # 之�
 
 | 位置 | 內容 | 可以刪嗎 |
 |---|---|---|
-| `<repo>/.ai-artifacts/pr-review/<來源>/pr-<N>/` | worktree、review chunks、`diff.json`、既有留言的快照。`<來源>` 是 repo 名稱加一段識別碼，同一個專案的每個來源各一個資料夾 | 可以，下次 `prepare` 會重建 |
+| `<repo>/.ai-artifacts/pr-review/<來源>/pr-<N>/` | worktree、review chunks、`diff.json`、既有留言的快照、清理用的時間（`usage.json`：最後使用、準備、知道已經關閉的時間）。`<來源>` 是 repo 名稱加一段識別碼，同一個專案的每個來源各一個資料夾 | 可以，下次 `prepare` 會重建；也會照「暫存與自動清理」的規則自動清 |
 | `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/<project-key>/pr-<N>/` | 各輪的 head commit、檔案簽章、驗證過的分析結果；使用者待送出的留言、忽略的意見、「已看」與從頁面合併的結果（`review.json`）；這個 PR 標成不用再預跑（`prerun.json`）；問 AI 的問答（`ask_ai.json`）與每一串第一次附上的內容（`ask_ai/`） | **不要刪**，刪了就接不上前一輪，待送出的留言與問答也會不見 |
 | `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/<project-key>/merge.json` | 這個來源上次選的合併方式（下一次預設選它） | 可以，下一次改用 repo 設定的預設方式 |
-| `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/projects.json` | 用過 pr-review 的專案資料夾，以及排程預先分析時各自要不要包含、範圍有沒有另外設定 | 可以；清單會從下一次 review 重新累積，但關掉的設定與專案自己的範圍會不見 |
+| `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/projects.json` | 用過 pr-review 的專案資料夾，以及排程預先分析時各自要不要包含、範圍有沒有另外設定、要不要建立完整檔案 | 可以；清單會從下一次 review 重新累積，但關掉的設定、專案自己的範圍與「不建立完整檔案」會不見 |
 | `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/ai.json` | 問 AI 連接了哪幾家（網址、模型、內容上限，不含 token），以及每個專案選了哪一家；見「問 AI 的設定」 | 可以，要重新連接、重新選；鑰匙圈裡的 token 不會跟著刪 |
-| `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/preferences.json` | review 頁面的主題、看過的提示、「設定」裡送出 review 的三個選項，以及排程預先分析的整體設定（範圍、新專案的預設、其他人的草稿、一次總共最多幾個） | 可以，會回到預設值 |
+| `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/preferences.json` | review 頁面的主題、看過的提示、「設定」裡送出 review 的三個選項、排程預先分析的整體設定（範圍、新專案的預設、其他人的草稿、一次總共最多幾個）、設定頁的排程（開關、星期、時間、工具、模型、Effort），以及暫存自動清理的規則 | 可以，會回到預設值；排程會停在系統排程裡記的時間，到點時看到設定關著就不跑 |
+| `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/schedule/` | 設定頁的排程每次執行的紀錄（`history.json`，最近 20 筆）、每次的完整輸出（`runs/`）、正在跑的那一次（`running.json`） | 可以，最近幾次的紀錄會不見 |
+| `~/Library/LaunchAgents/com.claude.forge.pr-review.prerun.plist` | 照設定頁的排程產生的系統排程（只有時間、執行檔的路徑與 PATH） | 不要手動刪；在設定頁關掉排程就會拆掉 |
 | git 私有 ref `refs/forge/pr-review/<來源>/pr-<N>/*` | 每一輪的 head commit（避免作者 force push 後舊 commit 被清掉） | 由 `cleanup --purge` 一起移除 |
 
 舊版把暫存與私有 ref 放在只用編號命名的位置（`…/pr-review/pr-<N>/`）。那些資料照常可以用，下一次 `prepare` 同一個 PR 時會自動搬到新的位置。
 
-只有在使用者明確要求清理時才執行：
+只清某一個 PR（使用者明確要求時才執行）：
 ```bash
 python3 "$SKILL_DIR/scripts/pr_review.py" cleanup <PR 編號或網址>           # 停止 review 服務，移除 worktree 與暫存（待送出的留言還在）
 python3 "$SKILL_DIR/scripts/pr_review.py" cleanup <PR 編號或網址> --purge   # 連長期狀態與私有 ref 一起刪，無法復原
 ```
 `--purge` 執行前要先向使用者確認。
+
+## 暫存與自動清理
+`prepare` 會在 `<repo>/.ai-artifacts/pr-review/` 放這個 PR 那一版的完整檔案（worktree）。它們都能重建，所以會照使用者的設定自動清
+（預設：已合併或關閉的 PR 3 天後整份清掉、還開著但 14 天沒開的只移除 worktree、一個專案最多留 5 個 worktree），**不用問使用者**；
+有清的時候照 Step 6 第 7 點說一句。長期狀態（輪次、分析、待送出的留言、問答）、review 服務還在跑的 PR、一小時內剛準備好的 PR 不會動。
+
+每個專案可以設定成**不建立完整檔案**，代價有三個（使用者要這樣設時先照實說一次）：AI 審查只能逐檔取出來讀、容易漏看「誰呼叫了它」；
+問 AI 只附 diff、沒有「名稱在別處的用處」；問 AI 的 `@` 只能標這個 PR 改到的檔案。
+
+規則的細節、`storage` 指令（看佔多少、現在清理、改規則、改這個專案建不建立完整檔案）與使用者說法的對照見 `references/storage.md`。
 
 ## 連接 Gitea
 讀取 PR 的標題與既有的留言、送出留言都需要 token。**使用者不用跑任何指令**：頁面最上方會出現「連接 Gitea」，
@@ -403,11 +436,15 @@ token 以 Gitea 的網址為 key 存放，只會送到來源（scheme、主機�
   完整的表、每一家的出處與接法見 `references/ai-providers.md`。
 - **每個專案各自選要問哪一家**，沒選過的專案不會送出任何東西，也不會自己挑一家：公司專案的程式不能因為使用者另外連了個人的供應商就被送過去。
   專案以 git 的共用資料夾認（同一個 repo 的每個 worktree 算同一個專案）。
-- 一次最多附上多少內容（內容上限）在同一個地方改，每一家各自設。
+- 每一家各自設**模型、Effort（推理強度）、一次最多附上多少內容、一次提問最多等多久**；選同一家的專案共用同一組。
+  模型能查清單的用選單（命令列工具三家也有：Copilot 讀 `copilot help config`、Codex 讀 `codex debug models`、Claude Code 列它認得的別名，
+  清單快取一天、工具換版本就重查）；Effort 預設「照預設」＝不送這個參數。模型不收選的那一級時改用預設再問一次，回答上方會註明
+  （Claude Code 自己降級）。使用者問某一家收哪幾級、怎麼送，看 `references/ai-providers.md` 的 Effort 那一節。
 
 | 存在哪裡 | 內容 |
 |---|---|
-| `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/ai.json`（權限 0600） | 每一家不含祕密的設定（網址、模型、內容上限、有沒有存 token），以及每個專案選了哪一家 |
+| `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/ai.json`（權限 0600） | 每一家不含祕密的設定（網址、模型、Effort、內容上限、等待時間、有沒有存 token），以及每個專案選了哪一家 |
+| 同一個資料夾的 `ai-models.json` | 命令列工具的模型清單快取（可以刪，下次重查） |
 | macOS 鑰匙圈（service 與 Gitea 相同：`com.claude.forge-pr-review`，account 是 `ai:<供應者>@<網址的來源>`） | token。其他平台存在設定檔旁邊、權限 0600 的 `secrets.json`。網址換到別的主機時，綁著舊主機的 token 會被刪掉、要重新貼 |
 | 這個 PR 的長期狀態資料夾裡的 `ask_ai.json` 與 `ask_ai/` | 問答本身（只有使用者看得到）與每一串第一次附上的內容；追問時沿用同一份附件 |
 
@@ -421,57 +458,11 @@ token 以 Gitea 的網址為 key 存放，只會送到來源（scheme、主機�
 （只留言／核准／要求修改）、核准之後接著合併、看 PR 上既有的留言、把一組檔案一次標成已看。
 由 AI 意見而來的留言，送出時結尾會標示「AI 輔助審查」。
 
-- **送出視窗先選好結論**：有會送出的留言時先選「要求修改」，沒有時先選「核准」；登入的帳號就是作者、讀不到登入的帳號、或 PR 已經關閉時先選「只留言」。
-  對自己的 PR，Gitea 不接受核准或要求修改，那兩個選項不能選並寫出原因；對已關閉的 PR，Gitea 1.22 起也不接受，同樣不能選
-  （更舊的版本照收，那時不擋）。PR 的作者與狀態以服務當下向 Gitea 讀到的為準。
-- **「要求修改」的預設說明**：選「要求修改」、沒有整體留言、但有行內留言時，整體說明會先填好
-  「請參考行內的 N 則留言修改，改好後再請我看一次。」，使用者看得到也可以改；沒改過就換結論會清掉，改過就保留。
-- **核准後問要不要合併**：核准送出成功後，同一個視窗接著問。只有 PR 還開著、作者沒有再推新的 commit、
-  目前的帳號在這個專案有 push 權限時才問；Gitea 沒有明確說可以合併（有衝突、還在檢查，或沒有回報）、或專案封存了，只說原因、不給按鈕；
-  使用者是在「作者推了新 commit、仍然送出」的情況下核准的就不問。這些條件按下「合併」時服務會向 Gitea 再確認一次。
-  合併方式只列專案允許的，預設選這個專案上次選的；「合併後刪除分支」預設照專案的設定。
-  送出合併之後一律重讀 PR，以 Gitea 上「是否已合併」為準告訴使用者，分支沒刪掉時會明說。讀得到檢查（CI）的結果時會在題目上方顯示一行。
-- **整組已看**：組標題右邊的「整組已看」、組底部的「看完這一組，接著看第 N 組」或快捷鍵 `Shift+V`，
-  會把這一組畫面上顯示的檔案一次標成已看（被篩選藏起來的不算）。檔案內容改了，那個檔案的「已看」照樣自動取消。
-- **舊分頁不能送出**：頁面送出、合併與寫新的行內留言時都帶著自己顯示的輪次。分頁開著的期間又準備了新的一輪時，
-  服務不收這些請求，頁面最上方說明這一頁過期了（送出、合併、問 AI 都不能用；重新整理之後待送出的留言與問答都還在），
-  頂列變灰的「送出 review」旁邊也有「重新整理」，重新整理就會看到新的一輪。
-- **右上角「設定」**：左邊三個分頁。「送出 review」：預設結論的規則（依留言決定，或一律先選「只留言」）、「要求修改」的預設說明（可以改，清空就不帶入）、
-  核准後要不要問合併。「排程預先分析」：所有專案的範圍、其他人的草稿要不要跑、排程一次總共最多幾個（所有專案加起來），
-  這個專案要不要預先分析與它自己的範圍，以及這個 PR 要不要再預先分析。「問 AI」：這個專案問哪一家、已連接的與其他家。
-  存在這台電腦上；改了的那一組旁邊會寫「已儲存」。
-- **送出視窗**：結論上方先列出還沒處理的 AI 意見（各嚴重度幾則）與已看幾檔，選項下面一行寫為什麼先選這一個；
-  打開時鍵盤焦點在先選好的那個結論上。核准後的合併提問也再列一次還沒處理的意見；合併有結果之後，提問那一塊換成結果。
-- **問 AI**：四個入口——點行號時選「問 AI」（按住 Shift 再點另一個行號可以選一段，最多 200 行；選的那幾行會標出來）、
-  檔案標題列的「問 AI」（問整個檔案，問答放在那個檔案的最上面）、AI 意見旁的「請 AI 再確認」（先帶入「這則意見成立嗎？」，可以改）、
-  留言區上方的「問 AI」區塊（針對整個 PR）。問題裡打 `@` 可以標記相關的檔案，一起附上（最多 8 個）：
-  打 `@` 先列出這個 PR 改的檔案，接著打檔名的一部分可以找專案裡沒有改到的（PR 那一版 git 追蹤的檔案）；↑ ↓ 選、Tab 標記第一個。
-  檔名開頭就對上時第一個會先選好，按 Enter 也能標記；`@Module`、`@Test` 這類標註不會先選，Enter 照樣換行。
-  問題裡認得的 `@路徑` 都會附上，不要了就從問題裡刪掉；只寫檔名、或一次貼上整個路徑也認得（專案裡只有一個叫這個名字時），
-  對不到的、超過上限不會附上的，輸入框下面會一個一個寫出來；追問時也可以再標記。輸入框旁邊寫著「會送到：」哪一家，可以從那裡換；送出前看得到會附上什麼
-  （一行摘要：附了幾段、約多少 token、省略了什麼、遮掉幾處像憑證的內容，點一下展開）。
-  回答邊產生邊顯示，可以按「停止」。同一行的問答（包含對那一行 AI 意見的「請 AI 再確認」）都放在那一行最後面的淡底區，
-  標明「只有你看得到，不會送到 Gitea」，不插在公開的留言中間；整個 PR 的問答在「問 AI」區塊。
-  每一串可以**收起／展開**（收起之後在原地留一行：問的是哪裡、問了什麼、回答完了沒；收合的狀態記在這個瀏覽器；
-  這一頁剛問的與回答中的預設展開，其他的預設收起）、**追問**（帶上先前的問答；出錯時改成「再問一次」，帶入同一個問題）、
-  **轉成留言**（把回答帶進留言的輸入框，使用者改寫後才加入待送出，送出時標示「AI 輔助審查」）、**刪除**。
-  回答不會自己變成留言，也不會送到 Gitea。問答存在這個 PR 的長期狀態裡，重新整理、換瀏覽器都還在；
-  作者推了新 commit、問的那一行已經改了時，問答放在那個檔案的最上面，檔案或意見已經不在時放在「問 AI」區塊。
-  **第一版的 AI 只看得到送過去的內容**（PR 描述與導讀、問的那幾行、那個檔案、使用者另外附上的檔案、相關的意見、同組其他檔案的 diff、名稱在別處的用處），
-  不能自己翻程式或執行任何東西；看不到的地方它會說看不到。出錯時頁面用白話說原因與下一步，伺服器或工具回的原文附在後面。
-  提問也帶著頁面的輪次與「會送到」的那一家：舊分頁不能問；別的分頁換了一家時不送，這一頁會先更新「會送到」，請使用者確認後再送。
-- **「檢視」選單**：顯示導讀註解、全部展開／收合、主題。排程預先分析的設定都在「設定」。
-
-- **回覆**是一則掛在同一行的留言，和其他待送出的留言一起在按下「送出」時送出；Gitea 會把同一行的留言排在同一串討論裡。
-  留言時的那一行已經變動時，沒有地方可以接著回覆，頁面只提供「在 Gitea 開啟」。
-- **解決討論／重新開啟**要 Gitea 1.26 以上才有（頁面會自己判斷，版本不夠時不顯示按鈕並說明原因；
-  讀不到版本時也不顯示按鈕，但不會說是版本不夠）。
-  這個動作按下去就會更新到 Gitea，不用等「送出」，可以再改回來；能不能解決由 Gitea 判斷（PR 的作者，或對專案有寫入權限的人）。
-- **第 2 輪以後**：頁面最上面先用一句話說作者在上一輪之後做了什麼（推了幾個 commit、改了幾個檔案幾行、
-  使用者留過的留言裡哪幾則的那一行已經改了）。右上角可以切換「上次 review 之後的變更」與「全部變更」，預設是前者。
-  這一輪改的每一段上方都有一列文字寫著「這一輪改的」。只標新增或修改的行；只刪除的地方沒有行可以標。
-- **每個標記都帶文字**：嚴重度寫成「P0 必修／P1 應修／P2 建議」；右上角的「圖例」隨時可以打開，說明每個標記的意思。
-  頁面不做一進來就跳出來的教學，只有第一次使用時在第一個檔案上方提示一次可以點行號留言。
+頁面上每個功能的細節（送出視窗怎麼選結論、合併、整組已看、舊分頁、設定的四個分頁、問 AI、討論串怎麼分、回覆與解決討論、第 2 輪）
+見 `references/review-page.md`；使用者問頁面怎麼用、為什麼這樣顯示時先讀它，照那裡的說法回答。
+有兩件事一定要記得：
+- 解決討論只改那一串的第一則；同一行上有兩份 review 各自開了討論時，在 Gitea 的檔案變更頁面解決之後，「對話」頁面上第二串仍然顯示未解決（Gitea 本身的行為）。
+- 回覆在 Gitea 1.27 以上接在原本那一串（回覆 API），1.26 以前是同一行的一則新留言。
 
 還不能做的（請到 Gitea 上做）：
 - 修改或刪除已經送出的留言

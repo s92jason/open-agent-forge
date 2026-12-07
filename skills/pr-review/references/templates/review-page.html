@@ -30,6 +30,8 @@
   --del-bg: #ffe5e3; --del-no: #ffcfcb; --del-sign: #8e1813;
   --hunk-bg: #e3e6ec; --hunk-text: #383d45;
   --p0: #8e1217; --p0-bg: #ffe2e3; --p1: #6b4100; --p1-bg: #ffedc2; --p2: #383d45; --p2-bg: #e3e6ec;
+  /* 行號旁、意見左邊的嚴重度線。P2 的線比 P0、P1 安靜：淺色主題用 P2 的字色，深色主題降一級灰（字色太亮，會比 P0 還搶眼） */
+  --p2-line: #383d45;
   /* 最亮的一層只給「要你處理的」：P0，以及第 2 輪起「這一輪改的」 */
   --p0-solid: #c4222b; --p0-on: #ffffff;
   --round: #5b3fd6; --round-on: #ffffff; --round-bg: #efeaff; --round-text: #4326b8; --round-line: #cfc3ff;
@@ -50,6 +52,7 @@
   --del-bg: #451a1c; --del-no: #5c2225; --del-sign: #ffaaa6;
   --hunk-bg: #2b2f36; --hunk-text: #d5d9de;
   --p0: #ffb1ae; --p0-bg: #4a1519; --p1: #ffd668; --p1-bg: #3a2a06; --p2: #d5d9de; --p2-bg: #2b2f36;
+  --p2-line: #6f7682;
   --p0-solid: #ff7b7b; --p0-on: #2a0608;
   --round: #b9a8ff; --round-on: #1a1140; --round-bg: #251d47; --round-text: #cfc4ff; --round-line: #4a3d8a;
   --ok: #7be3a2; --ok-bg: #10301c;
@@ -61,10 +64,18 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.65 var
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* 一列一列的可點項目（設定的分頁、「檢視」選單、閱讀順序、意見索引、留言清單、送出清單、切換鈕）：
+   外框畫在項目裡面，才不會壓到上下相鄰的那一項 */
+.settings-nav button:focus-visible, .menu-panel button:focus-visible, #sidebar a.nav:focus-visible,
+.finding-index a:focus-visible, .comment-list a:focus-visible, .send-list .text:focus-visible, .seg button:focus-visible,
+.mention-menu button:focus-visible { outline-offset: -2px; }
+/* 長字（很長的路徑、識別字）一律可以斷行：規則設在整個內容區與對話框，之後新增的區塊自動套用。
+   anywhere 也會縮小最小寬度，彈性排版裡的項目才縮得下來；要截斷成一行的地方各自寫 nowrap 與省略號 */
+#main, dialog, .legend, #sidebar { overflow-wrap: anywhere; }
 button { font: inherit; font-size: 13px; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
 button:hover { background: var(--surface-3); }
 /* 選中、開著的狀態用中性的深色框與粗體；藍色只代表「可以點」 */
-button[aria-pressed="true"] { background: var(--surface-3); border-color: var(--text-2); color: var(--text); font-weight: 600; }
+button[aria-pressed="true"], #topbar button[aria-expanded="true"] { background: var(--surface-3); border-color: var(--text-2); color: var(--text); font-weight: 600; }
 code { font-family: var(--mono); font-size: max(13px, 0.9em); background: var(--surface-3); padding: 1px 5px; border-radius: 4px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 pre { font-family: var(--mono); font-size: 13px; line-height: 1.55; background: var(--surface-2); border: 1px solid var(--border); padding: 8px 10px; border-radius: 6px; margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
 [hidden] { display: none !important; }
@@ -129,6 +140,7 @@ details.menu > summary:hover, details.menu[open] > summary { background: var(--s
 .score { display: flex; gap: 24px; align-items: flex-start; flex-wrap: wrap; }
 .score .total { font-size: 28px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
 .score .total small { font-size: 14px; font-weight: 400; color: var(--muted); }
+.score > div { min-width: 0; }
 .score .meaning { color: var(--text-2); font-size: 14px; margin-top: 6px; max-width: 240px; }
 table.items { border-collapse: collapse; flex: 1; min-width: min(100%, 480px); font-size: 14px; }
 table.items td { padding: 5px 12px 5px 0; vertical-align: top; border-top: 1px solid var(--border); }
@@ -140,7 +152,12 @@ ul.plain li { margin: 3px 0; }
 .finding-index a { display: flex; gap: 8px; align-items: baseline; padding: 5px 6px; border-radius: 6px; color: var(--text); }
 .finding-index a:hover { background: var(--surface-3); text-decoration: none; }
 .finding-index .fid { color: var(--muted); font-family: var(--mono); font-size: 13px; flex: 0 0 2.6em; }
-.finding-index .where { color: var(--muted); font-family: var(--mono); font-size: 13px; margin-left: auto; padding-left: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+.finding-index .ftitle { flex: 1 1 auto; min-width: 0; }
+.finding-index .where { margin-left: auto; padding-left: 12px; max-width: 45%; }
+/* 「位置」：檔名與行號拆成兩段，放不下時只縮檔名（加省略號），行號一定看得到 */
+.where { display: inline-flex; min-width: 0; font-family: var(--mono); font-size: 13px; color: var(--muted); white-space: nowrap; }
+.where .wname { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.where .wline { flex: none; }
 
 ol.flow { list-style: none; margin: 0; padding: 0; counter-reset: step; max-width: 86ch; }
 ol.flow li { position: relative; padding: 0 0 12px 30px; counter-increment: step; }
@@ -181,17 +198,21 @@ ol.map .map-rel { font-size: 13px; color: var(--muted); }
 .group > h2 label.group-viewed input, .file-head label input { accent-color: var(--ok); }
 
 .file { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; margin: 12px 0; overflow: clip; }
-.file-head { display: flex; align-items: center; gap: 8px; padding: 7px 12px; background: var(--surface-2); position: sticky; top: var(--topbar); z-index: 5; flex-wrap: wrap; }
+/* 標題列：左邊的收合鈕、中間一塊（狀態、路徑、其餘標示）、右邊的「已看」。中間那一塊自己換行：
+   標示放得下就和路徑同一列，放不下才整組換到下一列；「已看」一直在第一列最右邊，每個檔案的位置都一樣 */
+.file-head { display: flex; align-items: flex-start; gap: 8px; padding: 7px 12px; background: var(--surface-2); position: sticky; top: var(--topbar); z-index: 5; }
+.file-head > .toggle, .file-head > label { margin-top: 1px; }
+.file-main { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .file.open .file-head { border-bottom: 1px solid var(--border); }
 .file-head .toggle { border: 0; background: none; padding: 0 4px; color: var(--text-2); font-size: 13px; }
-.file-head .path { font-family: var(--mono); font-size: 13px; font-weight: 600; flex: 1; min-width: 200px; overflow-wrap: anywhere; cursor: pointer; }
+.file-head .path { font-family: var(--mono); font-size: 13px; font-weight: 600; flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; cursor: pointer; }
 .file-head .path .dir { color: var(--muted); font-weight: 400; }
 .file-head .status { font-size: 13px; color: var(--muted); }
 .file-head .stat { font-family: var(--mono); font-size: 13px; font-weight: 600; }
 .file-head .stat.add { color: var(--add-sign); }
 .file-head .stat.del { color: var(--del-sign); }
 .file-head .ext { font-size: 13px; }
-.file-head label { display: flex; align-items: center; gap: 5px; font-size: 13px; color: var(--text-2); padding: 1px 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); cursor: pointer; user-select: none; }
+.file-head label { flex: none; display: flex; align-items: center; gap: 5px; font-size: 13px; color: var(--text-2); padding: 1px 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); cursor: pointer; user-select: none; white-space: nowrap; }
 .file.viewed .file-head label { color: var(--ok); font-weight: 600; }
 .file.viewed .file-head .path { color: var(--muted); font-weight: 400; }
 .file-guide { padding: 7px 14px; font-size: 14px; color: var(--text-2); }
@@ -218,7 +239,7 @@ body:not(.since) .skipped-hunks, section.file.all-hunks .skipped-hunks { display
 table.diff { width: 100%; border-collapse: collapse; table-layout: fixed; font: 13px/1.6 var(--mono); tab-size: 4; }
 table.diff col.no { width: 56px; }
 table.diff td { padding: 0; vertical-align: top; }
-table.diff td.no { width: 56px; padding: 0 8px; text-align: right; color: var(--muted); background: var(--surface-2); user-select: none; font-variant-numeric: tabular-nums; }
+table.diff td.no { position: relative; width: 56px; padding: 0 8px; text-align: right; color: var(--muted); background: var(--surface-2); user-select: none; font-variant-numeric: tabular-nums; }
 table.diff td.code { white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 12px; }
 table.diff td.code .sign { display: inline-block; width: 2.4ch; text-align: center; user-select: none; color: var(--muted); font-weight: 700; }
 table.diff tr.add td.code { background: var(--add-bg); }
@@ -229,7 +250,7 @@ table.diff tr.del td.no { background: var(--del-no); }
 table.diff tr.del .sign { color: var(--del-sign); }
 table.diff tr.hunk td { background: var(--hunk-bg); color: var(--hunk-text); padding: 3px 12px; font-size: 13px; }
 table.diff tr.mark-note td.no:first-child { box-shadow: inset 2px 0 0 var(--muted); }
-table.diff tr.mark-P2 td.no:first-child { box-shadow: inset 4px 0 0 var(--p2); }
+table.diff tr.mark-P2 td.no:first-child { box-shadow: inset 4px 0 0 var(--p2-line); }
 table.diff tr.mark-P1 td.no:first-child { box-shadow: inset 4px 0 0 var(--p1); }
 table.diff tr.mark-P0 td.no:first-child { box-shadow: inset 4px 0 0 var(--p0-solid); background: var(--p0-bg); color: var(--p0); }
 /* 這一輪改的：上方有一列文字寫明（tr.round-head），行本身在行號與程式碼之間有一條線。左邊那條線留給意見與導讀 */
@@ -245,7 +266,7 @@ table.diff tr.note-row td { padding: 8px 16px 10px 112px; background: var(--surf
 .titem { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 10px 0 10px 14px; border-left: 2px solid var(--border); }
 .thread > .titem + .titem { box-shadow: inset 0 1px 0 var(--surface-3); }
 .titem.flash { outline: 2px solid var(--accent); outline-offset: 2px; }
-.titem.finding.todo { padding-left: 13px; border-left-width: 3px; border-left-color: var(--p2); }
+.titem.finding.todo { padding-left: 13px; border-left-width: 3px; border-left-color: var(--p2-line); }
 .titem.finding.todo.P0 { border-left-color: var(--p0); }
 .titem.finding.todo.P1 { border-left-color: var(--p1); }
 .titem.oneline { flex-direction: row; align-items: center; gap: 6px; padding-top: 6px; padding-bottom: 6px; font-size: 13px; color: var(--muted); }
@@ -254,8 +275,9 @@ table.diff tr.note-row td { padding: 8px 16px 10px 112px; background: var(--surf
 .tmeta b { font-weight: 600; color: var(--text); }
 .tmeta .spacer, .composer-foot .spacer { flex: 1; }
 .titem .fid { font-family: var(--mono); }
-.trow { display: flex; align-items: center; gap: 4px; }
-.ttitle { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.trow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.ttitle { flex: 1 1 240px; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.trow > :not(.ttitle) { margin-left: auto; }
 .ttext { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ttext.quiet { color: var(--muted); }
 .tsuggest { color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -281,13 +303,16 @@ button.outline:hover { background: var(--accent-bg); }
 button:disabled, select:disabled, input:disabled { opacity: 0.55; cursor: not-allowed; }
 button.primary:disabled { background: var(--surface-3); border-color: var(--border-strong); color: var(--muted); opacity: 1; }
 /* 切換檢視（例如第 2 輪的「上次 review 之後的變更／全部變更」）：選中的那一格用深色，不用藍色 */
-.seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 6px; overflow: hidden; }
+.seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 6px; }
 .seg button { border: 0; border-radius: 0; padding: 4px 12px; }
+.seg button:first-child { border-radius: 5px 0 0 5px; }
+.seg button:last-child { border-radius: 0 5px 5px 0; }
+.seg button:only-child { border-radius: 5px; }
 .seg button + button { border-left: 1px solid var(--border-strong); }
 .seg button[aria-pressed="true"] { background: var(--text); color: var(--surface); font-weight: 600; }
 /* ---- 留言的輸入框 ---- */
 .composer { display: flex; flex-direction: column; gap: 8px; }
-.composer textarea { display: block; width: 100%; min-height: 64px; resize: vertical; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); color: var(--text); font: 14px/1.65 var(--sans); }
+.composer textarea { display: block; width: 100%; min-height: 64px; max-height: 50vh; resize: vertical; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); color: var(--text); font: 14px/1.65 var(--sans); }
 .composer textarea:focus { outline: 0; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .composer textarea::placeholder { color: var(--muted); }
 .composer-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
@@ -298,7 +323,7 @@ button.primary:disabled { background: var(--surface-3); border-color: var(--bord
 body.live table.diff tr[data-kind] td.no { cursor: pointer; }
 body.live table.diff tr[data-kind]:hover td.no { color: var(--text); }
 /* 游標移到某一行上，行號旁出現 +，表示可以在那一行留言（頁面上另有文字說明與圖例） */
-body.live table.diff tr[data-kind]:hover td.no:nth-child(2)::before { content: '+'; float: left; width: 18px; height: 18px; margin-top: 2px; border-radius: 4px; background: var(--accent); color: var(--surface); font: 700 14px/18px var(--sans); text-align: center; }
+body.live table.diff tr[data-kind]:hover td.no:nth-child(2)::before { content: '+'; position: absolute; left: 3px; top: 2px; width: 18px; height: 18px; border-radius: 4px; background: var(--accent); color: var(--surface); font: 700 14px/18px var(--sans); text-align: center; }
 body.live table.diff tr[data-kind] td.no:hover { background: var(--accent-bg); color: var(--accent); }
 details.old-comments { padding: 4px 16px 6px 112px; }
 details.old-comments > summary { cursor: pointer; font-size: 13px; color: var(--text-2); padding: 4px 0; }
@@ -312,11 +337,31 @@ details.old-comments > summary { cursor: pointer; font-size: 13px; color: var(--
 .msg { margin-top: 8px; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.error { color: var(--p0); }
 .msg.good { color: var(--ok); }
-.comment-list a { display: grid; grid-template-columns: 14ch 7.5em minmax(0, 1fr); gap: 12px; align-items: baseline; padding: 5px 6px; border-radius: 6px; color: var(--text); }
+.comment-list a { display: flex; flex-wrap: wrap; column-gap: 12px; align-items: baseline; padding: 5px 6px; border-radius: 6px; color: var(--text); }
 .comment-list a:hover { background: var(--surface-3); text-decoration: none; }
-.comment-list .where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 13px; color: var(--muted); }
-.comment-list .state { font-size: 13px; color: var(--muted); white-space: nowrap; }
-.comment-list .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.comment-list .where { flex: 0 1 auto; max-width: 26ch; }
+.comment-list .state { flex: none; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.comment-list .text { flex: 1 1 240px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.read-at { margin-left: 10px; font-size: 13px; font-weight: 400; color: var(--muted); }
+/* 沒有完整檔案時頁面最上方那一行：P1 的顏色，按鈕跟著用同一個顏色加底線 */
+.banner.nofiles { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 10px 14px; }
+.banner.nofiles b { font-weight: 600; }
+.banner.nofiles button.link { height: auto; padding: 0; color: var(--p1); text-decoration: underline; }
+.banner.nofiles button.link:hover { background: transparent; }
+/* 設定的「暫存空間」：每個 PR 一列（編號、多久沒開、大小、會怎麼處理）；窄的時候自動換行 */
+.storage-list { display: grid; grid-template-columns: max-content max-content max-content minmax(0, 1fr); gap: 2px 16px; padding: 8px 0; border-top: 1px solid var(--surface-3); border-bottom: 1px solid var(--surface-3); font-size: 14px; }
+.storage-row { display: contents; }
+.storage-row .quiet { color: var(--muted); }
+.storage-row .size { text-align: right; font-variant-numeric: tabular-nums; }
+.settings-line .spacer { flex: 1; }
+.lead-text { color: var(--text-2); }
+.worktree-choice label { align-items: flex-start; padding: 10px 12px; }
+.worktree-choice input { margin-top: 5px; }
+.worktree-choice .option-body { display: flex; flex-direction: column; gap: 4px; padding: 0; color: var(--muted); }
+.worktree-choice .option-body b { color: var(--text); }
+.worktree-choice .option-body span { padding: 0; }
+.worktree-choice .cost { margin-top: 4px; }
+.worktree-choice .cost-list { color: var(--text); }
 dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 0; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); color: var(--text); font: 14px/1.65 var(--sans); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.3); }
 dialog[open] { display: flex; flex-direction: column; }
 dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
@@ -356,8 +401,10 @@ dialog .lead { margin: 0; color: var(--text-2); }
 .merge-form { display: flex; flex-direction: column; gap: 10px; }
 .merge-form .note { margin: 0; font-size: 13px; color: var(--muted); }
 .merge-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; }
-.merge-row > label { display: flex; align-items: center; gap: 8px; font-size: 14px; }
-.merge-row .flabel { font-size: 13px; }
+.merge-row > label { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; font-size: 14px; }
+/* 合併方式的選項寫得比較長：窄視窗裡選單跟著縮，不撐破視窗；「方式」兩個字不被擠成直排 */
+.merge-row .flabel { flex: none; font-size: 13px; white-space: nowrap; }
+.merge-row select { flex: 1 1 auto; min-width: 0; }
 .merge-row input[type="checkbox"] { margin: 0; accent-color: var(--text); }
 select { max-width: 100%; height: 34px; padding: 0 8px; font: 14px/1.4 var(--sans); color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px; }
 select:focus { outline: 0; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
@@ -398,7 +445,7 @@ select:focus { outline: 0; border-color: var(--accent); box-shadow: 0 0 0 1px va
 .send-list { margin: 0; padding: 0; list-style: none; max-height: 30vh; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
 .send-list li { display: flex; align-items: baseline; gap: 12px; padding: 7px 12px; }
 .send-list li + li { box-shadow: inset 0 1px 0 var(--surface-3); }
-.send-list .where { flex: none; width: 14ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 13px; color: var(--muted); }
+.send-list .where { flex: 0 1 auto; max-width: 24ch; }
 .send-list .text { flex: 1; min-width: 0; height: auto; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--text); font: inherit; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .send-list .text:hover { background: transparent; }
 .send-list li.open .text { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -475,21 +522,37 @@ details.ai-detail > div { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask-empty p { margin: 0; }
 .seg.mode { align-self: flex-start; margin-bottom: 2px; }
 .seg.mode button { padding: 2px 12px; }
-/* 設定裡的「問 AI」：已連接的在上面，其他家收在「連接其他家」裡；一家一列，按「連接」或「修改」才展開表單 */
-.ai-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; }
-.ai-row { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px; }
-.ai-row + .ai-row { box-shadow: inset 0 1px 0 var(--surface-3); }
-.ai-row-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
-.ai-row-head b { font-weight: 600; }
-.ai-row-head .state { flex: 1; min-width: 160px; font-size: 13px; color: var(--muted); }
+/* 設定裡的「問 AI」：最上面是每個專案問哪一家；已連接的每一家一張卡（左邊一條線），其他家收在「連接其他家」裡 */
+.ai-projects { display: flex; flex-direction: column; }
+.ai-project { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 0; border-top: 1px solid var(--surface-3); }
+.ai-project:last-child { border-bottom: 1px solid var(--surface-3); }
+.ai-project .who { flex: 1 1 240px; min-width: 0; }
+.ai-project .who b { font-weight: 600; }
+.ai-project .who .tag { margin-left: 8px; }
+.ai-project .path { display: block; font: 13px/1.5 var(--mono); color: var(--muted); }
+.ai-project .pick { display: flex; align-items: center; gap: 8px; flex: 0 1 300px; min-width: 0; }
+.ai-project select { width: 100%; }
+.ai-card { display: flex; flex-direction: column; gap: 12px; padding: 0 0 14px 14px; border-left: 2px solid var(--text-2); }
+.ai-card.closed { gap: 2px; padding-bottom: 2px; border-left-color: var(--border); }
+.ai-card-head { display: flex; flex-direction: column; gap: 2px; }
+.ai-card-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.ai-card-title b { font-weight: 600; }
+.ai-card-title .state, .ai-card-sub { font-size: 13px; color: var(--muted); }
+.ai-card-title .spacer { flex: 1; }
 details.ai-more > summary { cursor: pointer; font-size: 14px; color: var(--accent); }
 details.ai-more[open] > summary { margin-bottom: 10px; }
-details.ai-more > div { display: flex; flex-direction: column; gap: 8px; }
-.ai-form { display: flex; flex-direction: column; gap: 10px; padding: 4px 0 6px; }
-.ai-form input[type="text"], .ai-form input[type="password"] { width: 100%; height: 34px; padding: 0 10px; font: 14px/1.5 var(--sans); color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px; }
+details.ai-more > div { display: flex; flex-direction: column; gap: 12px; }
+.ai-form { display: flex; flex-direction: column; gap: 12px; }
+/* 一列一個設定：左邊名稱、右邊選單與說明；選單與輸入框同樣寬，不會有一欄特別窄 */
+.ai-grid { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 14px 16px; align-items: start; }
+.ai-grid > .flabel { padding-top: 6px; }
+.ai-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ai-field .draft-note { margin: 0; }
+.ai-field > select, .ai-model > select, .ai-model > input, .ai-field > input { width: 100%; max-width: 420px; }
+.ai-model { display: flex; flex-direction: column; gap: 6px; }
+.ai-form input[type="text"], .ai-form input[type="password"] { height: 34px; padding: 0 10px; font: 14px/1.5 var(--sans); color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px; }
 .ai-form input:focus { outline: 0; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .ai-form .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.ai-form .row input { flex: 1; min-width: 200px; }
 /* 按住 Shift 選的一段：這幾行標出來（中性的深色，不用藍色），問出去或取消就拿掉 */
 table.diff tr.in-range td.code { box-shadow: inset 3px 0 0 var(--text-2); }
 table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text); }
@@ -507,10 +570,37 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
 .file-head .ask-file { height: auto; padding: 0 4px; font-size: 13px; }
 /* 舊分頁：頂列變灰的送出鈕旁邊直接給「重新整理」 */
 #topbar button.reload { font-weight: 600; }
+/* 設定的「排程預先分析」：星期是一排按鈕（按下去的有底色與粗體）、時間可以有好幾個、工具與模型與 Effort 同一列 */
+.sched-grid { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px 16px; align-items: center; }
+.sched-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.sched-line + .draft-note, .sched-grid .draft-note { margin: 0; }
+.sched-day { min-width: 34px; height: 30px; padding: 0 9px; font-size: 13px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border-strong); color: var(--text); }
+.sched-day[aria-pressed="true"] { background: var(--surface-3); border-color: var(--text-2); font-weight: 600; }
+.sched-time { display: inline-flex; align-items: center; gap: 4px; }
+.sched-time input[type="time"] { height: 34px; padding: 0 8px; font: 14px/1.5 var(--sans); color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px; }
+.sched-tool label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); min-width: 0; }
+.sched-tool select { min-width: 0; max-width: 100%; }
+.sched-tool input[type="text"] { height: 34px; padding: 0 10px; font: 14px/1.5 var(--sans); color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px; min-width: 0; }
+.sched-facts { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 6px 16px; align-items: baseline; margin: 0; padding: 12px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.sched-facts dt { font-size: 13px; font-weight: 600; color: var(--muted); }
+.sched-facts dd { margin: 0; min-width: 0; }
+.sched-runs { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 2px 16px; }
+.sched-runs .when { color: var(--muted); font-variant-numeric: tabular-nums; }
+.sched-runs .bad { color: var(--p0); }
+.sched-runs .bad button.link { height: auto; padding: 0 2px; font-size: inherit; }
+.sched-runs .how { grid-column: 2; margin: 0 0 4px; font-size: 13px; color: var(--text-2); }
+.sched-projects { display: flex; flex-direction: column; }
+.sched-project { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--surface-3); }
+.sched-project:last-child { border-bottom: 1px solid var(--surface-3); }
+.sched-project input[type="checkbox"] { margin: 0; accent-color: var(--text); }
+.sched-project .who { flex: 1; min-width: 0; }
+.sched-project .who b { font-weight: 600; }
+.sched-project .tag { margin-left: 8px; font-size: 13px; color: var(--muted); }
+.sched-project .path { display: block; font: 13px/1.5 var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+.sched-project select { min-width: 0; max-width: 260px; }
 
 @media (max-width: 1320px) { body.live .progress { display: none; } }
 @media (max-width: 1120px) { body.live #topbar .tools > a.pr-link { display: none; } }
-@media (max-width: 1400px) { .file-meta { order: 4; flex-basis: 100%; padding-left: 26px; } }
 @media (max-width: 1200px) { #main { padding: 18px 16px 120px; } }
 @media (max-width: 900px) {
   #layout { grid-template-columns: minmax(0, 1fr); }
@@ -526,10 +616,38 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
   #progress-bar { display: none; }
   .file-head { top: 0; }
   html { scroll-padding-top: 12px; }
-  .legend { top: 8px; max-height: calc(100vh - 80px); }
+  /* 工具列換行之後，「檢視」不一定在右邊：選單改成靠左、限制寬度，不會開到畫面外面 */
+  details.menu { position: static; }
+  .menu-panel { left: 12px; right: auto; top: auto; width: min(320px, calc(100vw - 24px)); margin-top: 6px; }
+  /* 頂列會跟著頁面捲走，浮在上方會蓋住「圖例」自己的開關：改成貼在畫面底部的面板 */
+  .legend { top: auto; bottom: 0; left: 0; right: 0; width: auto; max-height: 60vh; border-radius: 10px 10px 0 0; border-bottom: 0; }
   table.diff tr.note-row td, .file-findings, .file-annots, .file-talk, details.old-comments, .old-comments-open, .skipped-hunks, .file-ask { padding-left: 14px; }
   table.diff tr.round-head td { padding-left: 14px; }
   table.diff tr.round-head td::before { left: 0; }
+}
+@media (max-width: 520px) {
+  /* 設定在窄視窗：分頁移到上方橫排（放不下就換行），內容用整個寬度 */
+  .settings-layout { flex-direction: column; }
+  .settings-nav { width: auto; flex-direction: row; flex-wrap: wrap; gap: 6px; padding: 0 12px 10px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .settings-nav button { padding: 7px 10px; }
+  .settings-top { padding: 16px 16px 10px; border-bottom: 0; }
+  .settings-pane { padding: 16px; }
+  /* 單選列：粗體的選項名稱一行，說明在下一行，不擠在同一列 */
+  .events label { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-items: center; padding: 6px 12px; }
+  .events span { grid-column: 2; padding: 0; }
+  .events .option-body span, .events .option-body li { grid-column: auto; }
+  .storage-list { grid-template-columns: max-content minmax(0, 1fr); }
+  .ai-grid { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .ai-grid > .flabel { padding-top: 10px; }
+  .sched-grid, .sched-facts, .sched-runs { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .sched-grid > .flabel { padding-top: 8px; }
+  .sched-runs .how { grid-column: 1; }
+  .sched-project { flex-wrap: wrap; }
+  .sched-project .who { flex-basis: calc(100% - 40px); }
+  .sched-project select { max-width: 100%; flex: 1 1 auto; }
+  .storage-row > :nth-child(3) { text-align: left; }
+  .dialog-body { padding: 18px 16px 4px; }
+  .dialog-actions { padding: 12px 16px 16px; }
 }
 @media (max-width: 600px) {
   table.diff col.no, table.diff td.no { width: 40px; padding: 0 4px; }
@@ -673,9 +791,11 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     });
   }
   // 讀即時狀態（不改任何東西）。等太久就放棄，改用頁面上已經有的資料。
-  // fresh：要服務不用它 60 秒的快取、重新向 Gitea 讀
-  function readLive(timeoutMs, fresh) {
-    var request = fetch('/api/live' + (fresh ? '?fresh=1' : ''), { credentials: 'same-origin', headers: { 'X-Forge-Request': '1' } })
+  // fresh：要服務不用它 60 秒的快取、重新向 Gitea 讀；maxAge：服務的快取比這個秒數舊才重讀
+  var LIVE_MAX_AGE = 10;
+  function readLive(timeoutMs, fresh, maxAge) {
+    var query = fresh ? '?fresh=1' : maxAge != null ? '?max_age=' + maxAge : '';
+    var request = fetch('/api/live' + query, { credentials: 'same-origin', headers: { 'X-Forge-Request': '1' } })
       .then(function (response) { return response.json(); }).catch(function () { return { ok: false }; });
     var timer = new Promise(function (resolve) { setTimeout(function () { resolve({ ok: false }); }, timeoutMs); });
     return Promise.race([request, timer]);
@@ -741,8 +861,9 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     function filesToMark(files, on) {
       return files.filter(function (file) { return file.shown && file.viewed !== on; }).map(function (file) { return file.path; });
     }
-    // 快捷鍵：在輸入框裡、或按著 ⌘／Ctrl／Alt 時不處理
+    // 快捷鍵：在輸入框裡、按著 ⌘／Ctrl／Alt、或有視窗開著（modal）時不處理——不然在設定裡按 v 會把底下的檔案標成已看
     function keyAction(ev) {
+      if (ev.modal) return null;
       if (ev.metaKey || ev.ctrlKey || ev.altKey) return null;
       if (ev.tag === 'INPUT' || ev.tag === 'TEXTAREA' || ev.tag === 'SELECT') return null;
       if (ev.key === 'V' && ev.shiftKey) return 'toggle-group';
@@ -801,6 +922,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       var shortened = (manifest.sections || []).filter(function (s) { return s.status === 'shortened'; }).length;
       if (shortened) parts.push(shortened + ' 段只附一部分');
       if (manifest.redactions) parts.push('遮掉 ' + manifest.redactions + ' 處像憑證的內容');
+      if (manifest.no_full_files) parts.push('沒有完整檔案，所以沒有附上檔案內容與別處的用處');
       if (history && history.turns) parts.push('另外帶上先前 ' + history.turns + ' 輪問答（約 ' + number(history.tokens) + ' token）');
       if (rounds && rounds.thread != null && rounds.current != null && rounds.thread !== rounds.current) {
         parts.push('附上的是第 ' + rounds.thread + ' 輪準備時的內容（現在是第 ' + rounds.current + ' 輪）');
@@ -992,6 +1114,32 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       var tail = /^[A-Za-z0-9._\-\/]*/.exec(String(text || '').slice(caret))[0];
       return caret + tail.length;
     }
+    // 供應者的短名稱：拿掉最後的括號說明（「Claude Code（命令列工具）」→「Claude Code」）
+    function shortName(name) { return String(name || '').replace(/（[^（）]*）$/, ''); }
+    // 「會送到」與設定裡每一家的一行字：「Claude Code · opus · high」。沒填模型時寫「工具的預設」（命令列工具）；
+    // 這一家提供 Effort 時，沒選就寫「照預設」；不提供 Effort 的不寫
+    function providerLabel(p) {
+      var parts = [shortName(p.name)];
+      if (p.model) parts.push(p.model);
+      else if (p.transport === 'cli') parts.push('工具的預設');
+      if ((p.efforts || []).length) parts.push(p.effort || '照預設');
+      return parts.join(' · ');
+    }
+    // 一輪回答的出處：「Claude Code · opus · high」；模型不收那一級而改用預設時寫「預設」
+    function turnSource(turn) {
+      var parts = [shortName(turn.provider_name)];
+      if (turn.model) parts.push(turn.model);
+      if (turn.effort_fallback) parts.push('預設（不收 ' + turn.effort_fallback + '）');
+      else if (turn.effort) parts.push(turn.effort);
+      return parts.filter(Boolean).join(' · ');
+    }
+    // Effort 選單的級別：查得到這個模型支援哪幾級就只列那幾級（模型沒有 efforts 這一欄時照那一家文件上的全部級別）；
+    // 目前存的值不在清單裡（例如換了模型）時也列出來，免得選單看起來像沒設
+    function effortChoices(providerEfforts, model, current) {
+      var levels = model && Array.isArray(model.efforts) ? model.efforts.slice() : (providerEfforts || []).slice();
+      if (current && levels.indexOf(current) < 0) levels.push(current);
+      return levels;
+    }
     // 一串問答要不要展開：使用者按過「收起／展開」的照他的；沒按過的，這一頁剛問的與正在回答的展開，其他的收成一行
     function threadOpen(saved, fresh, running) {
       if (saved === true || saved === false) return saved;
@@ -1004,7 +1152,8 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       verdictNote: verdictNote, threadStatus: threadStatus, threadScope: threadScope, threadOpen: threadOpen,
       lineRange: lineRange, mentionAt: mentionAt, mentionedPaths: mentionedPaths, unknownMentions: unknownMentions,
       mentionDone: mentionDone, strongMention: strongMention, resolveMention: resolveMention, splitMentions: splitMentions,
-      mentionEnd: mentionEnd };
+      mentionEnd: mentionEnd, shortName: shortName, providerLabel: providerLabel, turnSource: turnSource,
+      effortChoices: effortChoices };
   })();
   /* page-logic:end */
 
@@ -1197,6 +1346,15 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     var year = Number(match[1]) === new Date().getFullYear() ? '' : match[1] + ' 年 ';
     return year + Number(match[2]) + ' 月 ' + Number(match[3]) + ' 日';
   }
+  // 時間（這台電腦的時區）：今天的只寫時分，其他天加上日期
+  function clockTime(iso) {
+    var moment = iso ? new Date(iso) : null;
+    if (!moment || isNaN(moment.getTime())) return '';
+    var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+    var time = pad(moment.getHours()) + ':' + pad(moment.getMinutes());
+    var today = new Date();
+    return moment.toDateString() === today.toDateString() ? time : (moment.getMonth() + 1) + ' 月 ' + moment.getDate() + ' 日 ' + time;
+  }
 
   // 一則 AI 意見。問過它的問答不接在後面（會把公開的討論切成兩段），放在同一個討論串最後面的淡底區（findingThreads）
   function findingCard(finding) {
@@ -1280,11 +1438,29 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     var name = item.path.split('/').pop();
     return item.line != null ? name + ':' + (item.side === 'old' ? '舊' : '') + item.line : name;
   }
+  // 清單裡的「位置」欄：檔名與行號拆成兩段，放不下時只縮檔名（樣式在 .where），行號一定看得到。滑過去看完整路徑
+  function whereNode(item) {
+    if (!item.path) return h('span', { class: 'where', text: '整體' });
+    var line = item.line != null ? ':' + (item.side === 'old' ? '舊' : '') + item.line : '';
+    return h('span', { class: 'where', title: item.path + line }, [
+      h('span', { class: 'wname', text: item.path.split('/').pop() }),
+      line ? h('span', { class: 'wline', text: line }) : null
+    ]);
+  }
   // 留言的輸入框：新的留言、修改草稿與整體留言共用。⌘／Ctrl + Enter 送出；內容沒有改過時 Esc 取消。
   function composer(options) {
     var initialText = options.value || '';
     var area = h('textarea', { rows: String(options.rows || 2), placeholder: options.placeholder || '', 'aria-label': options.label });
     area.value = initialText;
+    // 隨內容長高（修改長的草稿時看得到全部），最高約半個視窗（CSS 的 max-height），再多就捲動
+    function fit() {
+      if (!area.isConnected) return;
+      area.style.height = 'auto';
+      area.style.height = (area.scrollHeight + 2) + 'px';
+    }
+    area.addEventListener('input', fit);
+    area.addEventListener('focus', fit);
+    setTimeout(fit, 0);  // 輸入框通常是建好之後才放進頁面，放進去之後才量得到高度
     var message = h('span', { class: 'error' });
     var busy = false;
     function submit() {
@@ -1351,12 +1527,14 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     return item;
   }
   function commentCard(comment) {
+    // 「已解決」是整串的狀態（Gitea 記在那一串的第一則上），寫在第一則；整串的文字都變淡
+    var first = comment.first !== false;
     return h('div', { class: 'titem gcomment', id: 'gc-' + comment.id }, [
       h('div', { class: 'tmeta' }, dotted([
         h('b', { text: (comment.user || '（未知）') + (comment.mine ? '（你）' : '') }),
         shortDate(comment.created_at),
-        comment.resolved ? '已解決' : null,
-        comment.anchor !== 'line' ? '留言時的那一行已經改了' : null
+        comment.resolved && first ? '已解決' : null,
+        comment.anchor !== 'line' && first ? '留言時的那一行已經改了' : null
       ]).concat([
         h('span', { class: 'spacer' }),
         safeUrl(comment.url) ? h('a', { href: comment.url, target: '_blank', rel: 'noopener noreferrer', text: '在 Gitea 開啟' }) : null
@@ -1364,12 +1542,28 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       h('div', { class: 'ttext' + (comment.resolved ? ' quiet' : '') }, richText(comment.body))
     ]);
   }
-  // 一行上的留言後面接一列動作：回覆（存成待送出的留言，和其他草稿一起送）與解決討論（按了就更新到 Gitea）。
-  // comments 是同一行上的留言；reply 是那一行在目前 diff 裡的位置，留言時的那一行已經變動時沒有，只能解決。
+  // 把留言分成一串一串（服務給的 thread 是那一串第一則的 id），保持原本的先後。舊的服務沒有 thread 時一則一串
+  function commentThreads(comments) {
+    var order = [], byThread = {};
+    comments.forEach(function (comment) {
+      var key = comment.thread != null ? comment.thread : comment.id;
+      if (!byThread[key]) { byThread[key] = []; order.push(key); }
+      byThread[key].push(comment);
+    });
+    return order.map(function (key) { return byThread[key]; });
+  }
+  // 每一串討論各自畫：留言，後面接那一串的動作
+  function threadNodes(comments, reply) {
+    return commentThreads(comments).map(function (members) {
+      return [members.map(commentCard), threadActions(members, reply)];
+    });
+  }
+  // 一串留言後面接一列動作：回覆（存成待送出的留言，和其他草稿一起送）與解決討論（按了就更新到 Gitea）。
+  // comments 是同一串的留言（第一則在前）；reply 是那一行在目前 diff 裡的位置，留言時的那一行已經變動時沒有，只能解決。
   function threadActions(comments, reply) {
     if (!live || !comments.length) return null;
-    var first = comments[0];
-    var resolved = comments.every(function (comment) { return comment.resolved; });
+    var first = comments.filter(function (comment) { return comment.first; })[0] || comments[0];
+    var resolved = !!first.resolved;
     var ready = live.connection.ok && live.connection.has_token;
     var item = h('div', { class: 'titem actions' });
     if (reply) {
@@ -1604,11 +1798,14 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     });
     sync();
     var status = h('span', { class: 'st', text: PageLogic.threadStatus(thread) });
+    var last = thread.turns[thread.turns.length - 1] || {};
+    var source = PageLogic.turnSource(last);
     return h('div', { class: 'ai-head' }, [
       h('b', { text: '你問 AI' }),
       h('span', { class: 'where', text: '· ' + PageLogic.threadScope(thread) }),
       h('span', { class: 'what', text: first.question || '' }),
       h('span', { class: 'date', text: shortDate(first.at) ? '· ' + shortDate(first.at) : '' }),
+      source ? h('span', { class: 'date who', text: '· ' + source }) : null,
       h('span', { class: 'spacer' }),
       status,
       toggle
@@ -1643,11 +1840,15 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     var tail = h('div');
     fillAiProblem(tail, turn.status === 'error' ? turn.error : null);
     if (refs) { refs.body = body; refs.note = note; refs.tools = tools; refs.tail = tail; }
-    var source = turn.model || turn.provider_name || '';
+    var source = PageLogic.turnSource(turn);
+    // 模型不收選的那一級 Effort：已經改用預設再問一次，回答上方註明
+    var fallback = h('p', { class: 'ai-note', text: turn.effort_fallback ? '這個模型不收 ' + turn.effort_fallback + '，已改用預設再問一次。' : '' });
+    fallback.hidden = !turn.effort_fallback;
+    if (refs) refs.fallback = fallback;
     return h('div', { class: 'titem ai answer' }, [
       h('div', { class: 'tmeta' }, dotted([h('b', { text: 'AI' }), source ? h('span', { text: source, title: turn.provider_name || '' }) : null])
         .concat([h('span', { class: 'spacer' }), tools])),
-      note, body, tail
+      fallback, note, body, tail
     ]);
   }
   // 出錯時：白話的原因與下一步；服務或工具回的原文只當資料附在後面
@@ -1704,7 +1905,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       select.textContent = '';
       if (!aiState.selected) select.append(h('option', { value: '', text: '請選一家', disabled: true }));
       (aiState.providers || []).filter(function (p) { return p.configured; }).forEach(function (p) {
-        select.append(h('option', { value: p.id, text: p.name + (p.ready ? '' : '（還沒設定好）') }));
+        select.append(h('option', { value: p.id, text: PageLogic.providerLabel(p) + (p.ready ? '' : '（還沒設定好）') }));
       });
       if (!inSettings) select.append(h('option', { value: '__settings', text: '連接別家…' }));
       select.value = aiState.selected || '';
@@ -2184,7 +2385,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     var choice = (aiState.providers || []).filter(function (p) { return p.id === aiState.selected; })[0] || {};
     // files：這一次另外附上的檔案，回答進行中問題底下就寫「另外附上：…」，不用等回答完
     var turn = { question: question, answer: '', status: 'running', provider_name: choice.name || '', model: choice.model || '',
-      at: new Date().toISOString(), files: (payload.files || []).slice() };
+      effort: choice.effort || '', at: new Date().toISOString(), files: (payload.files || []).slice() };
     var run = { node: node, id: thread ? thread.id : null, kind: (payload.target || {}).kind || '', stop: null };
     var refs = {};
     if (thread) {
@@ -2230,6 +2431,12 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       } else if (event.type === 'text') {
         turn.answer += event.text || '';
         if (!painting) { painting = true; (window.requestAnimationFrame || setTimeout)(paint); }
+      } else if (event.type === 'effort_fallback') {
+        turn.answer = '';
+        turn.effort_fallback = event.effort || '';
+        refs.fallback.textContent = event.note || '';
+        refs.fallback.hidden = !event.note;
+        paint();
       } else if (event.type === 'done') {
         turn.status = 'done';
         turn.stop_reason = event.stop_reason;
@@ -2524,7 +2731,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
           var rowThreads = rowAi.map(function (item) { return item.thread; }).concat(findingThreads(rowFindings));
           body.append(h('tr', { class: 'note-row' + rest + (onlyNotes ? ' only-notes' : '') }, h('td', { colspan: '3' },
             h('div', { class: 'thread' }, rowNotes.map(noteCard).concat(rowFindings.map(findingCard),
-              rowComments.map(commentCard), [threadActions(rowComments, { row: codeRow, path: file.path })],
+              threadNodes(rowComments, { row: codeRow, path: file.path }),
               rowDrafts.map(function (item) { return draftCard(item.draft); }),
               rowThreads.length ? [aiZoneNode(rowThreads)] : [])))));
         }
@@ -2595,9 +2802,11 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     var prUrl = safeUrl(data.pr.url);
     var head = h('div', { class: 'file-head' }, [
       toggle,
+      // 中間一塊自己換行：其餘的標示是一組，放得下就和路徑同一列，放不下才整組換到下一列；
+      // 「已看」在這一塊外面，一直在第一列最右邊，每個檔案的位置都一樣。
+      h('span', { class: 'file-main' }, [
       h('span', { class: 'status', text: STATUS[file.status] || file.status }),
       pathNode,
-      // 其餘的標示是一組：寬度不夠時整組換到第二列，「已看」留在第一列最右邊，每個檔案的位置都一樣。
       h('span', { class: 'file-meta' }, [
         guide.skim ? h('span', { class: 'tag', text: '可快速掃過' }) : null,
         talkChip,
@@ -2607,6 +2816,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         file.skipped_reason ? null : h('span', { class: 'stat del', text: '−' + file.deletions }),
         aiOn ? h('button', { class: 'link ask-file', type: 'button', text: '問 AI', title: '問 AI 這整個檔案', on: { click: function () { askAboutFile(file, view); } } }) : null,
         prUrl ? h('a', { class: 'ext', href: prUrl.replace(/\/+$/, '') + '/files#diff-' + file.anchor, target: '_blank', rel: 'noopener noreferrer', text: 'Gitea', title: '在 Gitea 開啟這個檔案的 diff' }) : null
+      ])
       ]),
       h('label', null, [checkbox, '已看'])
     ]);
@@ -2656,16 +2866,8 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       }
       var oldComments = (commentsByPath[file.path] || []).filter(function (comment) { return comment.anchor !== 'line'; });
       if (oldComments.length) {
-        // 同一行上的留言排在一起，後面接「解決討論」；那一行已經變動，沒有地方可以接著回覆。
-        var oldGroups = {}, oldOrder = [];
-        oldComments.forEach(function (comment) {
-          var key = comment.side + ':' + comment.line;
-          if (!oldGroups[key]) { oldGroups[key] = []; oldOrder.push(key); }
-          oldGroups[key].push(comment);
-        });
-        var oldThread = h('div', { class: 'thread' }, oldOrder.map(function (key) {
-          return [oldGroups[key].map(commentCard), threadActions(oldGroups[key], null)];
-        }));
+        // 同一串的留言排在一起，後面接「解決討論」；那一行已經變動，沒有地方可以接著回覆。
+        var oldThread = h('div', { class: 'thread' }, threadNodes(oldComments, null));
         var mineOld = oldComments.filter(function (comment) { return comment.mine; }).length;
         if (data.round.changes && mineOld) {
           // 第 2 輪起，自己上次留言的那一行改了，正是這一輪要確認的事：直接攤開，不收起來。
@@ -2961,13 +3163,15 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     if (!live.comments.length && !live.reviews.length) return null;
     var REVIEW_STATE = { APPROVED: '核准', REQUEST_CHANGES: '要求修改', COMMENT: '留言' };
     function row(comment) {
-      var inPage = !!fileViews[comment.path];
+      // 用 filesByPath（資料一進來就有）判斷：這張卡片第一次畫的時候各檔案的區塊還沒建好，fileViews 是空的
+      var inPage = !!filesByPath[comment.path];
       var props = inPage
         ? { href: '#gc-' + comment.id, on: { click: function (ev) { ev.preventDefault(); goToComment(comment); } } }
         : { href: safeUrl(comment.url) || '#', target: '_blank', rel: 'noopener noreferrer', title: '這個檔案已經不在這次的變更裡，到 Gitea 查看' };
+      var state = [comment.resolved ? '已解決' : '', comment.anchor !== 'line' ? '已變動' : ''].filter(Boolean).join('、');
       return h('a', props, [
-        h('span', { class: 'where', text: whereLabel(comment) }),
-        h('span', { class: 'state', text: [comment.resolved ? '已解決' : '', comment.anchor !== 'line' ? '已變動' : ''].filter(Boolean).join('、') }),
+        whereNode(comment),
+        state ? h('span', { class: 'state', text: state }) : null,
         h('span', { class: 'text', text: (comment.mine ? '' : comment.user + '：') + comment.body.split('\n')[0] })
       ]);
     }
@@ -2977,8 +3181,13 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       refresh.disabled = true;
       api('/api/refresh', {}).then(function (res) { refresh.disabled = false; applyResult(res, card); });
     } } });
+    // 讀取的時間：切回這個分頁時會自動重讀，使用者看得出這份是不是剛讀的
+    var readAt = clockTime(live.fetched_at);
     var card = h('div', { class: 'card', id: 'comments' }, [
-      h('h2', null, ['PR 上已經有的留言（' + live.comments.length + '）　', refresh]),
+      h('h2', null, [
+        'PR 上已經有的留言（' + live.comments.length + '）　', refresh,
+        readAt ? h('span', { class: 'read-at', text: readAt + ' 讀取' }) : null
+      ]),
       // can_resolve 是 false 才代表版本不夠；讀不到版本（null）或服務還是舊的（沒有這一欄）時不下結論
       live.comments.length && live.connection.ok && live.connection.has_token && live.connection.can_resolve === false
         ? h('p', { class: 'draft-note', text: '這台 Gitea' + (live.connection.version ? '（' + live.connection.version + '）' : '')
@@ -3080,15 +3289,11 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     }
     return rows.length ? h('dl', { class: 'facts' }, rows) : null;
   }
-  // 送出清單的位置：檔名太長時留後面（行號在後面），前面用「…」
-  function shortWhere(item) {
-    var label = whereLabel(item);
-    return label.length > 20 ? '…' + label.slice(-19) : label;
-  }
 
   // 送出視窗裡自己打的整體說明：關掉視窗（例如按「看第一則」回去看）之後留著，下次打開放回去；送出成功才清掉
   var submitSummary = '';
   function openSubmitDialog() {
+    closeOverlays();
     var old = document.getElementById('submit-dialog');
     if (old) old.remove();
     var inline = live.drafts.filter(function (draft) { return draft.line != null && draft.valid; });
@@ -3150,7 +3355,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     function item(draft) {
       var text = h('button', { class: 'text', type: 'button', 'aria-expanded': 'false', title: '點一下看完整內容', text: draft.body });
       var row = h('li', null, [
-        h('span', { class: 'where', text: shortWhere(draft), title: draft.path ? whereLabel(draft) : '' }),
+        whereNode(draft),
         text,
         draft.finding || draft.ai_thread ? h('span', { class: 'tag', text: 'AI 輔助審查' }) : null
       ]);
@@ -3190,6 +3395,10 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     // 合併送出之後到結果回來之前，Esc 不關掉視窗：關掉的話合併照常進行，結果卻看不到
     var merging = false;
     dialog.addEventListener('cancel', function (ev) { if (merging) ev.preventDefault(); });
+    // 不管怎麼關掉（Esc、取消、開別的浮層），自己打的整體說明都留著，下次打開放回去
+    dialog.addEventListener('close', function () {
+      if (summary.isConnected) submitSummary = autoText !== null && summary.value === autoText ? '' : summary.value;
+    });
     if (submitSummary) summary.value = submitSummary;
     syncDefaultSummary();
     labelSend();
@@ -3228,13 +3437,20 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       var sent = '已送出：' + (REVIEW_WORD[res.event] || res.event) + (res.sent ? '，包含 ' + res.sent + ' 則行內留言' : '');
       var link = safeUrl(res.url) ? h('a', { href: res.url, target: '_blank', rel: 'noopener noreferrer', text: '在 Gitea 查看' }) : null;
       var close = h('button', { text: '關閉', on: { click: closeDialog } });
+      // Gitea 1.27 起回覆一則一個請求：沒送出的留在待送出，這裡一則一行寫原因
+      var failures = res.reply_failures || [];
+      var failed = failures.length ? h('div', { class: 'msg error' }, [
+        h('p', { text: failures.length + ' 則回覆沒有送出，還留在待送出，可以再送一次：' }),
+        h('ul', { class: 'plain' }, failures.map(function (item) { return h('li', { text: item.message }); }))
+      ]) : null;
       if (res.event === 'APPROVED' && res.merge) {
         // 已送出縮成上面一列，主角換成合併的提問
         body.append(h('p', { class: 'sent-bar' }, [h('b', { text: sent }), link]));
+        if (failed) body.append(failed);
         showMerge(res.merge, close);
         return;
       }
-      appendChildren(body, [h('h2', { text: sent }), link ? h('p', { class: 'lead' }, link) : null]);
+      appendChildren(body, [h('h2', { text: sent }), link ? h('p', { class: 'lead' }, link) : null, failed]);
       actions.append(close);
       close.focus();
     }
@@ -3283,6 +3499,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       actions.append(close, go);
       go.addEventListener('click', function () {
         merging = true;
+        dialog.setAttribute('data-busy', '1');  // 開別的浮層時也不關掉這個視窗（見 closeOpenDialogs）
         go.disabled = true;
         close.disabled = true;
         select.disabled = true;
@@ -3292,6 +3509,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         var canDelete = offer.can_delete_branch !== false;
         api('/api/merge', withRound({ style: select.value, delete_branch: removeBranch.checked })).then(function (res) {
           merging = false;
+          dialog.removeAttribute('data-busy');
           close.disabled = false;
           result.textContent = '';
           var done = res.merged || res.result === 'queued';
@@ -3407,7 +3625,10 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     limit.value = prerunSettings.limit == null ? 'none' : String(prerunSettings.limit);
     limit.addEventListener('change', function () { saveAll({ limit: limit.value === 'none' ? null : Number(limit.value) }); });
 
-    var groups = [h('div', { class: 'settings-group' }, [
+    var schedule = scheduleInfo.available ? scheduleSettings() : null;
+    if (schedule) projectSync.push(schedule.renderProjects);
+    var groups = schedule ? [schedule.when, schedule.projects] : [];
+    groups.push(h('div', { class: 'settings-group' }, [
       groupHead('所有專案', allMark),
       h('div', { class: 'field', role: 'radiogroup', 'aria-label': '範圍' }, [h('div', { class: 'flabel', text: '範圍' }), h('div', { class: 'events' }, scopeLabels)]),
       checkLine(drafts, '也預先分析其他人的草稿', ['範圍包含其他人開的 PR 時才有作用。', '請你 review 的草稿照常會跑。']),
@@ -3418,10 +3639,11 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         h('p', { class: 'draft-note', text: '超過時先跑請你 review 的，再來是你看過、作者有新 commit 的，最後是其他人開的。' }),
         h('p', { class: 'draft-note', text: '這次沒跑到的，下次排程會接著跑。' })
       ])
-    ])];
+    ]));
 
-    // 這個專案：要不要預先分析、範圍（照所有專案的設定，或這個專案自己設）。認得出專案時才有
-    if (typeof data.prerun === 'boolean') {
+    // 這個專案：要不要預先分析、範圍（照所有專案的設定，或這個專案自己設）。認得出專案時才有。
+    // 頁面能設定排程時，改由上面的專案清單處理（這個專案標「這個專案」）
+    if (!schedule && typeof data.prerun === 'boolean') {
       var projectMark = savedMark();
       var projectOn = h('input', { type: 'checkbox', checked: data.prerun });
       projectOn.addEventListener('change', function () {
@@ -3472,13 +3694,490 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       checkLine(pullOn, '排程預先分析這個 PR', ['作者推了新的 commit 時，排程會再分析一次。', '關掉之後，你自己要 review 時照常可以。'])
     ]));
 
-    return h('section', { class: 'settings-section', 'aria-label': '排程預先分析' }, [
+    var node = h('section', { class: 'settings-section', 'aria-label': '排程預先分析' }, [
       h('h3', { text: '排程預先分析' }),
       h('div', null, [
-        h('p', { class: 'draft-note', text: '這裡的設定只影響排程。' }),
-        h('p', { class: 'draft-note', text: '你自己問「有哪些 PR 等我 review」時，照常全部列出。' })
+        h('p', { class: 'draft-note', text: '到了設定的時間，在背景把等你 review 的 PR 先分析好。' }),
+        h('p', { class: 'draft-note', text: '這裡的設定只影響排程；你自己問「有哪些 PR 等我 review」時，照常全部列出。' })
       ])
     ].concat(groups));
+    return { node: node, load: function () { if (schedule) schedule.load(); } };
+  }
+
+  // ---- 排程：pr-review 自己掛的系統排程（目前只有 macOS）---------------------------------------------
+  // 時間只存在 preferences.json；改了之後由服務重寫系統排程。打開分頁時讀一次現況（會執行三個工具的 --version，不花額度）；
+  // 試跑時每 3 秒再讀一次（不重跑 --version），跑完停。
+  var scheduleInfo = data.schedule || { available: false };
+  var WEEKDAY_TEXT = { 1: '一', 2: '二', 3: '三', 4: '四', 5: '五', 6: '六', 7: '日' };
+  function runWhen(iso) {
+    // 「今天 13:30」「明天 08:30」「12/4（五）08:30」：排程的時間用這台電腦的時區
+    var moment = iso ? new Date(iso) : null;
+    if (!moment || isNaN(moment.getTime())) return '';
+    var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+    var time = pad(moment.getHours()) + ':' + pad(moment.getMinutes());
+    var today = new Date();
+    var tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+    if (moment.toDateString() === today.toDateString()) return '今天 ' + time;
+    if (moment.toDateString() === tomorrow.toDateString()) return '明天 ' + time;
+    var day = moment.getDay() === 0 ? 7 : moment.getDay();
+    return (moment.getMonth() + 1) + '/' + moment.getDate() + '（' + WEEKDAY_TEXT[day] + '）' + time;
+  }
+  function hourMinute(iso) {
+    var match = /T(\d\d:\d\d)/.exec(iso || '');
+    return match ? match[1] : '';
+  }
+  // 一次執行的結果：完成的寫分析了哪些（連到 Gitea），沒完成的寫原因，「怎麼處理」展開下一步與完整輸出的位置
+  function runResult(record) {
+    var prefix = record.trigger === 'manual' ? '試跑，' : (record.missed ? '補跑（' + hourMinute(record.missed) + ' 時電腦在睡眠），' : '');
+    if (record.ok) {
+      var todo = record.todo || [];
+      var analyzed = record.analyzed || [];
+      if (!todo.length) return { nodes: [prefix + '沒有要分析的 PR' + (record.note ? '（' + record.note + '）' : '')] };
+      var nodes = [prefix + '分析了 ' + analyzed.length + ' 個' + (analyzed.length ? '：' : '')];
+      analyzed.forEach(function (item, index) {
+        if (index) nodes.push('、');
+        var label = '#' + item.number;
+        nodes.push(item.url ? h('a', { href: item.url, target: '_blank', rel: 'noopener', title: item.title || '', text: label }) : label);
+      });
+      if (todo.length > analyzed.length) nodes.push('；' + (todo.length - analyzed.length) + ' 個沒有分析好（太大而跳過，或中途失敗）');
+      return { nodes: nodes };
+    }
+    var how = [record.next || ''];
+    if (record.log) how.push('完整的輸出：' + record.log);
+    return { bad: true, nodes: [prefix + '沒有完成：' + (record.message || '')], how: how.filter(Boolean) };
+  }
+
+  function scheduleSettings() {
+    var whenMark = savedMark();
+    var projectMark = savedMark();
+    var when = h('div', { class: 'settings-group sched' }, [groupHead('什麼時候跑', whenMark), h('p', { class: 'draft-note', text: '讀取排程的設定中…' })]);
+    var projects = h('div', { class: 'settings-group' }, [groupHead('要預先分析哪些專案', projectMark)]);
+    var state = null;
+    var versions = {};
+    var modelCache = {};
+    var polling = null;
+    var openHow = {};
+    var lastError = '';
+
+    function load(quiet) {
+      return api('/api/schedule', quiet ? { versions: false } : {}).then(function (res) { apply(res); });
+    }
+    function apply(res) {
+      if (!res || !res.settings) {
+        when.textContent = '';
+        when.append(groupHead('什麼時候跑', whenMark), h('p', { class: 'msg error', text: (res && res.message) || '讀不到排程的設定。' }));
+        return;
+      }
+      (res.runners || []).forEach(function (row) { if (row.version) versions[row.id] = row.version; else if (versions[row.id]) row.version = versions[row.id]; });
+      state = res;
+      renderWhen();
+      renderProjects();
+      if (polling) { clearTimeout(polling); polling = null; }
+      if (state.running && when.isConnected) polling = setTimeout(function () { polling = null; if (when.isConnected) load(true); }, 3000);
+    }
+    function save(patch) {
+      whenMark.className = 'saved';
+      whenMark.textContent = '儲存中…';
+      return api('/api/schedule/settings', patch).then(function (res) {
+        lastError = res.ok ? '' : (res.message || '');
+        if (res.settings) apply(res);
+        showSaved(whenMark, !!res.ok, res.message);
+      });
+    }
+    function runner() {
+      return (state.runners || []).filter(function (row) { return row.id === state.settings.runner; })[0] || (state.runners || [])[0] || null;
+    }
+
+    function renderWhen() {
+      var settings = state.settings;
+      when.textContent = '';
+      when.append(groupHead('什麼時候跑', whenMark));
+      if (!state.supported) {
+        when.append(
+          h('p', { class: 'draft-note', text: '這台電腦還不能從這裡設定排程（目前只支援 macOS）。' }),
+          h('p', { class: 'draft-note', text: '可以用自己的排程工具，在想要的時間執行 /pr-review prerun；下面的專案、範圍與上限照樣有效。' })
+        );
+        return;
+      }
+      var enabled = h('input', { type: 'checkbox', checked: !!settings.enabled });
+      enabled.addEventListener('change', function () { save({ enabled: enabled.checked }); });
+      when.append(checkLine(enabled, '開啟排程', ['關掉之後不會自己跑，下面的設定都留著。']));
+
+      // 星期：七個按鈕，加上「工作日」「每天」一鍵選
+      var days = settings.days.slice();
+      var dayLine = h('div', { class: 'sched-line', role: 'group', 'aria-label': '星期' });
+      [1, 2, 3, 4, 5, 6, 7].forEach(function (day) {
+        var on = days.indexOf(day) >= 0;
+        dayLine.append(h('button', { type: 'button', class: 'sched-day', 'aria-pressed': String(on), 'aria-label': '星期' + WEEKDAY_TEXT[day], text: WEEKDAY_TEXT[day],
+          on: { click: function () {
+            var next = on ? days.filter(function (d) { return d !== day; }) : days.concat([day]);
+            save({ days: next.sort() });
+          } } }));
+      });
+      dayLine.append(
+        h('button', { type: 'button', class: 'link plain', text: '工作日', on: { click: function () { save({ days: [1, 2, 3, 4, 5] }); } } }),
+        h('button', { type: 'button', class: 'link plain', text: '每天', on: { click: function () { save({ days: [1, 2, 3, 4, 5, 6, 7] }); } } })
+      );
+
+      // 時間：可以有好幾個；只剩一個時不能移除（要停就關掉排程）
+      var times = settings.times.slice();
+      var timeLine = h('div', { class: 'sched-line' });
+      times.forEach(function (value, index) {
+        var input = h('input', { type: 'time', value: value, 'aria-label': '第 ' + (index + 1) + ' 個時間' });
+        input.addEventListener('change', function () {
+          if (!input.value) return;
+          var next = times.slice();
+          next[index] = input.value;
+          save({ times: next });
+        });
+        var item = h('span', { class: 'sched-time' }, [input]);
+        if (times.length > 1) {
+          item.append(h('button', { type: 'button', class: 'link plain', text: '移除', on: { click: function () {
+            save({ times: times.filter(function (_, i) { return i !== index; }) });
+          } } }));
+        }
+        timeLine.append(item);
+      });
+      if (times.length < (state.max_times || 12)) {
+        timeLine.append(h('button', { type: 'button', class: 'link plain strong', text: '加一個時間', on: { click: function () {
+          var candidates = ['12:00', '13:30', '17:00', '09:00', '18:00', '07:30'];
+          var pick = candidates.filter(function (t) { return times.indexOf(t) < 0; })[0] || '12:00';
+          save({ times: times.concat([pick]) });
+        } } }));
+      }
+      if (!days.length || !times.length) timeLine.append(h('span', { class: 'draft-note', text: '還沒選星期，排程不會跑。' }));
+
+      // 用哪個工具跑、模型、Effort（模型清單與 Effort 級別沿用問 AI 那一家的）
+      var current = runner();
+      var toolSelect = h('select', { id: 'sched-runner' }, (state.runners || []).map(function (row) {
+        var note = row.installed ? (row.version ? '已安裝 ' + row.version : '已安裝') : '這台電腦找不到';
+        return h('option', { value: row.id, text: row.name + '（' + note + '）' });
+      }));
+      toolSelect.value = settings.runner;
+      toolSelect.addEventListener('change', function () { save({ runner: toolSelect.value }); });
+      var modelSelect = h('select', { 'aria-label': '模型' });
+      var modelInput = h('input', { type: 'text', 'aria-label': '模型名稱', value: settings.model, placeholder: '模型名稱', spellcheck: 'false', autocomplete: 'off', hidden: true });
+      var effortSelect = h('select', { 'aria-label': 'Effort' });
+      function fillModels(list) {
+        modelSelect.textContent = '';
+        modelSelect.append(h('option', { value: '', text: '工具的預設' }));
+        list.forEach(function (item) { modelSelect.append(h('option', { value: item.id, text: item.name && item.name !== item.id ? item.name + '（' + item.id + '）' : item.id })); });
+        modelSelect.append(h('option', { value: '__custom', text: '自己填…' }));
+        var known = settings.model === '' || list.some(function (item) { return item.id === settings.model; });
+        modelSelect.value = known ? settings.model : '__custom';
+        modelInput.hidden = known;
+        var model = list.filter(function (item) { return item.id === settings.model; })[0] || null;
+        effortSelect.textContent = '';
+        effortSelect.append(h('option', { value: '', text: '照預設' }));
+        PageLogic.effortChoices(current ? current.efforts : [], model, settings.effort).forEach(function (level) {
+          effortSelect.append(h('option', { value: level, text: level }));
+        });
+        effortSelect.value = settings.effort;
+      }
+      fillModels(modelCache[current && current.provider] || []);
+      if (current && current.installed && !modelCache[current.provider]) {
+        api('/api/ai/models', { id: current.provider }).then(function (res) {
+          modelCache[current.provider] = (res && res.ok && !res.manual && res.models) || [];
+          if (modelSelect.isConnected) fillModels(modelCache[current.provider]);
+        });
+      }
+      modelSelect.addEventListener('change', function () {
+        if (modelSelect.value === '__custom') { modelInput.hidden = false; modelInput.focus(); return; }
+        save({ model: modelSelect.value });
+      });
+      modelInput.addEventListener('change', function () { save({ model: modelInput.value.trim() }); });
+      effortSelect.addEventListener('change', function () { save({ effort: effortSelect.value }); });
+      var toolLine = h('div', { class: 'sched-line sched-tool' }, [
+        toolSelect,
+        h('label', null, ['模型', modelSelect]),
+        modelInput,
+        h('label', null, ['Effort', effortSelect])
+      ]);
+
+      when.append(h('div', { class: 'sched-grid' }, [
+        h('span', { class: 'flabel', text: '星期' }), dayLine,
+        h('span', { class: 'flabel', text: '時間' }), timeLine,
+        h('label', { class: 'flabel', 'for': 'sched-runner', text: '用哪個工具跑' }), toolLine
+      ]));
+      when.append(h('p', { class: 'draft-note', text: '用工具自己的登入在背景執行，額度算在那個帳號。電腦睡著時錯過的那一次，醒來會補跑；關機就跳過。' + (state.timeout_minutes ? '一次最多跑 ' + state.timeout_minutes + ' 分鐘。' : '') }));
+      if (settings.enabled && state.installed === false) {
+        when.append(h('p', { class: 'msg error' }, [
+          '系統排程沒有設好，到時間不會跑。' + (lastError ? lastError : '') + ' ',
+          h('button', { type: 'button', class: 'link plain', text: '重新設定', on: { click: function () { save({}); } } })
+        ]));
+      }
+
+      // 下次執行、上次執行
+      var history = state.history || [];
+      var last = history[0];
+      var lastText = '還沒有跑過';
+      if (last) lastText = runWhen(last.at) + '，' + runResult(last).nodes.map(function (part) { return typeof part === 'string' ? part : part.textContent; }).join('');
+      var nextText = !settings.enabled ? '排程關著' : (state.next_run ? runWhen(state.next_run) : '還沒選星期或時間');
+      when.append(h('dl', { class: 'sched-facts' }, [
+        h('dt', { text: '下次執行' }), h('dd', { text: nextText }),
+        h('dt', { text: '上次執行' }), h('dd', { text: lastText })
+      ]));
+
+      // 現在試跑一次：真的跑，會花額度；跑的時候顯示進行中
+      var busy = state.running;
+      var trial = h('button', { type: 'button', class: 'outline', text: busy ? '正在跑…' : '現在試跑一次', disabled: !!busy || !(current && current.installed),
+        on: { click: function () {
+          trial.disabled = true;
+          trial.textContent = '開始中…';
+          api('/api/schedule/run', {}).then(function (res) {
+            if (!res.ok) { lastError = res.message || ''; }
+            if (res.settings) apply(res); else load(true);
+          });
+        } } });
+      var trialNote = busy
+        ? '正在用 ' + (busy.runner || '') + ' 跑（' + (runWhen(busy.started_at) || '剛剛') + ' 開始），跑完這裡會更新。'
+        : (current && !current.installed ? '這台電腦找不到 ' + current.name + '，先安裝或改用別的工具。' : '用上面選的工具真的跑一次，當場確認登入與權限都沒問題。會花那個帳號的額度；沒有要分析的 PR 時不會叫工具。');
+      when.append(h('div', { class: 'sched-line' }, [trial, h('span', { class: 'draft-note', text: trialNote })]));
+
+      // 最近幾次
+      if (history.length) {
+        var runs = h('div', { class: 'sched-runs' });
+        history.slice(0, 5).forEach(function (record, index) {
+          var result = runResult(record);
+          var text = h('span', { class: result.bad ? 'bad' : '' }, result.nodes);
+          runs.append(h('span', { class: 'when', text: runWhen(record.at) }), text);
+          if (result.bad && result.how.length) {
+            var key = record.at + index;
+            var how = h('p', { class: 'how', hidden: !openHow[key] }, result.how.map(function (line, i) { return i ? [h('br'), line] : line; }).reduce(function (a, b) { return a.concat(b); }, []));
+            text.append(' ', h('button', { type: 'button', class: 'link plain', text: '怎麼處理', 'aria-expanded': String(!!openHow[key]), on: { click: function (ev) {
+              openHow[key] = !openHow[key];
+              how.hidden = !openHow[key];
+              ev.currentTarget.setAttribute('aria-expanded', String(openHow[key]));
+            } } }));
+            runs.append(how);
+          }
+        });
+        when.append(h('div', { class: 'field' }, [h('span', { class: 'flabel', text: '最近幾次' }), runs]));
+      }
+    }
+
+    // 要預先分析哪些專案：每一列可以開關、改範圍、從清單移除
+    function projectCall(payload) {
+      projectMark.className = 'saved';
+      projectMark.textContent = '儲存中…';
+      return api('/api/schedule/project', payload).then(function (res) {
+        if (res.settings) apply(res);
+        showSaved(projectMark, !!res.ok, res.message);
+      });
+    }
+    function renderProjects() {
+      if (!state) return;
+      projects.textContent = '';
+      projects.append(groupHead('要預先分析哪些專案', projectMark), h('p', { class: 'draft-note', text: '在專案裡 review 過 PR，它就會自動記進來。' }));
+      var rows = state.projects || [];
+      if (!rows.length) { projects.append(h('p', { class: 'draft-note', text: '還沒有。' })); return; }
+      var list = h('div', { class: 'sched-projects' });
+      rows.forEach(function (row) {
+        var box = h('input', { type: 'checkbox', checked: !!row.prerun, 'aria-label': '預先分析 ' + row.name });
+        box.addEventListener('change', function () { projectCall({ id: row.id, prerun: box.checked }); });
+        var tag = row.current ? '這個專案' : '';
+        if (!row.exists) tag = '資料夾不在了，排程會略過';
+        else if (row.last && !row.last.connected && row.last.message) tag = '上次排程略過：' + row.last.message;
+        var who = h('span', { class: 'who' }, [h('b', { text: row.name })]);
+        if (tag) who.append(h('span', { class: 'tag', text: tag }));
+        if (row.current && tag !== '這個專案') who.append(h('span', { class: 'tag', text: '這個專案' }));
+        who.append(h('span', { class: 'path', text: row.path }));
+        var scope = h('select', { 'aria-label': row.name + ' 的範圍' }, [
+          h('option', { value: 'inherit', text: '照所有專案的設定（現在是「' + (SCOPE_TEXT[prerunSettings.scope] || SCOPE_TEXT.mine) + '」）' }),
+          h('option', { value: 'mine', text: SCOPE_TEXT.mine }),
+          h('option', { value: 'all', text: SCOPE_TEXT.all })
+        ]);
+        scope.value = row.scope || 'inherit';
+        scope.addEventListener('change', function () { projectCall({ id: row.id, scope: scope.value }); });
+        var remove = h('button', { type: 'button', class: 'link plain', text: '移除', on: { click: function () { projectCall({ id: row.id, remove: true }); } } });
+        list.append(h('div', { class: 'sched-project' }, [box, who, scope, remove]));
+      });
+      projects.append(list, h('p', { class: 'draft-note', text: '移除只拿掉清單上的這一項，不動專案的任何檔案；下次在那個專案 review PR 時會再記進來。' }));
+    }
+
+    return { when: when, projects: projects, load: function () { load(false); }, renderProjects: renderProjects };
+  }
+
+  // ---- 設定的「暫存空間」：這個專案的暫存佔多少、每個 PR 會怎麼處理、現在清理；自動清理的規則（所有專案）；
+  // 這個專案要不要建立完整檔案（不建立有代價，選項旁邊直接列出來）
+  var storageInfo = data.storage || { available: false };
+  function humanSize(bytes) {
+    if (bytes == null) return '';
+    if (bytes >= 107374182.4) return '約 ' + (bytes / 1073741824).toFixed(1) + ' GB';  // 0.1 GB 以上用 GB（和服務的 human_size 一樣）
+    if (bytes >= 1048576) return '約 ' + Math.max(1, Math.round(bytes / 1048576)) + ' MB';
+    return bytes ? '約 ' + Math.max(1, Math.round(bytes / 1024)) + ' KB' : '不到 1 KB';
+  }
+  function daysSince(iso) {
+    var moment = iso ? new Date(iso).getTime() : NaN;
+    return isNaN(moment) ? null : Math.max(0, Math.floor((Date.now() - moment) / 86400000));
+  }
+  // 一個 PR 的暫存：多久沒開、照目前的規則會怎麼處理（規則由服務算好，這裡只換成白話）
+  var STORAGE_ACTION = { all: '會整份清掉', worktree: '會移除完整檔案，頁面與分析留著' };
+  var STORAGE_KEEP = { serving: '留著（頁面開著）', recent: '留著（剛準備好）' };
+  function storageWhen(row) {
+    var closed = daysSince(row.closed_at);
+    if (closed != null) return (row.pr_state === 'merged' ? '已合併' : '已關閉') + (closed ? ' ' + closed + ' 天' : '，今天知道的');
+    var used = daysSince(row.used_at);
+    if (used == null) return '';
+    if (row.reason === 'idle') return used + ' 天沒開';
+    return used ? used + ' 天前開過' : '今天開過';
+  }
+  function storageWhat(row) {
+    if (row.protected) return STORAGE_KEEP[row.protected] || '留著';
+    if (row.action) return STORAGE_ACTION[row.action] || '';
+    return row.worktree ? '留著' : '沒有完整檔案';
+  }
+  function storageSettingsSection() {
+    var mark = savedMark();  // 自動清理那一組的「已儲存」
+    var treeMark = savedMark();  // 完整檔案那一組的
+    var summary = h('b', { text: '計算中…' });
+    var table = h('div', { class: 'storage-list', role: 'table', 'aria-label': '每個 PR 的暫存' });
+    var forecast = h('p', { class: 'draft-note' });
+    var result = h('p', { class: 'msg', 'aria-live': 'polite' });
+    var cleanBtn = h('button', { class: 'outline', type: 'button', text: '現在清理', disabled: true });
+    var loaded = false, loading = false;
+    var worktreeNote = h('span', { text: '每個 PR 都有一份完整檔案，照上面的規則自動清理。' });
+
+    function render(status) {
+      var rows = status.pulls || [];
+      var withTree = rows.filter(function (row) { return row.worktree; });
+      summary.textContent = rows.length
+        ? (withTree.length ? withTree.length + ' 個 PR 有完整檔案，' : '沒有完整檔案，') + '暫存一共' + humanSize(status.total_bytes)
+        : '這個專案目前沒有暫存。';
+      var repos = {};
+      rows.forEach(function (row) { if (row.repo) repos[row.repo] = true; });
+      var many = Object.keys(repos).length > 1;
+      table.textContent = '';
+      rows.forEach(function (row) {
+        var acting = !!row.action && !row.protected;
+        table.append(h('div', { class: 'storage-row', role: 'row' }, [
+          h('span', { role: 'cell', class: 'num', text: (many && row.repo ? row.repo + ' ' : '') + '#' + row.number, title: row.title || '' }),
+          h('span', { role: 'cell', class: 'quiet', text: storageWhen(row) }),
+          h('span', { role: 'cell', class: 'quiet size', text: humanSize(row.bytes) }),
+          h('span', { role: 'cell', class: acting ? '' : 'quiet', text: storageWhat(row) })
+        ]));
+      });
+      table.hidden = !rows.length;
+      var free = status.would_free_bytes || 0;
+      forecast.textContent = free ? '按「現在清理」會照下面的規則清，預計釋出' + humanSize(free) + '。' : '照下面的規則，現在沒有要清的。';
+      cleanBtn.disabled = !free;
+      // 「建立」那一項寫出這個專案的完整檔案大概多大
+      var sizes = withTree.map(function (row) { return row.worktree_bytes || 0; }).filter(Boolean);
+      if (sizes.length) {
+        var average = sizes.reduce(function (a, b) { return a + b; }, 0) / sizes.length;
+        worktreeNote.textContent = '每個 PR ' + humanSize(average) + '，照上面的規則自動清理。';
+      }
+    }
+    function load(force) {
+      if ((loaded && !force) || loading) return;
+      loading = true;
+      api('/api/storage', {}).then(function (res) {
+        loading = false;
+        if (!res.ok) { summary.textContent = res.message || '讀不到暫存的狀態。'; return; }
+        loaded = true;
+        render(res);
+      });
+    }
+    cleanBtn.addEventListener('click', function () {
+      cleanBtn.disabled = true;
+      result.className = 'msg';
+      result.textContent = '清理中…';
+      api('/api/storage/clean', {}).then(function (res) {
+        if (!res.ok) { result.className = 'msg error'; result.textContent = res.message || '沒有清理。'; cleanBtn.disabled = false; return; }
+        result.className = 'msg good';
+        result.textContent = res.cleanup && res.cleanup.summary ? res.cleanup.summary : '沒有要清的。';
+        render(res);
+      });
+    });
+
+    function save(patch, after) {
+      var target = 'worktree' in patch ? treeMark : mark;
+      target.className = 'saved';
+      target.textContent = '儲存中…';
+      return api('/api/storage/settings', patch).then(function (res) {
+        if (res.ok && res.storage) storageInfo = data.storage = res.storage;
+        showSaved(target, !!res.ok, res.message);
+        if (after) after(!!res.ok);
+        if (res.ok && loaded) load(true);  // 規則改了，「會怎麼處理」跟著重算
+      });
+    }
+    var current = storageInfo.settings || {};
+    var defaults = storageInfo.defaults || {};
+    var choices = storageInfo.choices || {};
+    function picker(field, unit, noneText, label) {
+      var select = h('select', { 'aria-label': label }, (choices[field] || []).map(function (n) {
+        return h('option', { value: String(n), text: n + ' ' + unit + (n === defaults[field] ? '（預設）' : '') });
+      }).concat([h('option', { value: 'none', text: noneText })]));
+      select.value = current[field] == null ? 'none' : String(current[field]);
+      select.addEventListener('change', function () {
+        var patch = {};
+        patch[field] = select.value === 'none' ? null : Number(select.value);
+        save(patch);
+      });
+      return select;
+    }
+    var auto = h('input', { type: 'checkbox', checked: current.auto !== false });
+    auto.addEventListener('change', function () { save({ auto: auto.checked }); });
+
+    var groups = [
+      h('div', { class: 'settings-group' }, [
+        h('div', { class: 'settings-line' }, [h('h4', { text: '這個專案現在佔多少' }), h('span', { class: 'spacer' }), cleanBtn]),
+        h('p', null, summary),
+        table,
+        forecast,
+        result
+      ]),
+      h('div', { class: 'settings-group' }, [
+        groupHead('自動清理（所有專案）', mark),
+        checkLine(auto, '自動清理', ['準備 PR、開頁面、排程預跑的時候順手清，清了會說一聲。']),
+        h('label', { class: 'settings-line' }, ['已合併或關閉的 PR，保留', picker('closed_days', '天', '不自動清', '已合併或關閉後保留幾天'), '之後整份清掉']),
+        h('label', { class: 'settings-line' }, ['還開著的 PR，', picker('idle_days', '天', '不自動清', '幾天沒開就移除完整檔案'), '沒開就先移除完整檔案']),
+        h('label', { class: 'settings-line' }, ['最多保留', picker('max_worktrees', '個', '不限', '最多保留幾個 PR 的完整檔案'), 'PR 的完整檔案，超過時從最久沒開的開始移除']),
+        h('p', { class: 'draft-note', text: '不會動：分析結果、待送出的留言、問 AI 的問答、正開著頁面的 PR、一小時內剛準備好的 PR。' }),
+        h('p', { class: 'draft-note', text: '被清掉的 PR 再開時會自動重建，不用連網。' })
+      ])
+    ];
+
+    if (storageInfo.project) {
+      var options = [
+        { value: true, title: '建立（預設）', body: [worktreeNote] },
+        { value: false, title: '不建立', body: [
+          h('span', { text: '幾乎不佔空間，也不用清理。' }),
+          h('b', { class: 'cost', text: '代價' }),
+          h('ul', { class: 'plain cost-list' }, [
+            h('li', { text: 'AI 審查只能一個檔一個檔取出來讀，容易漏看「誰呼叫了它」。' }),
+            h('li', { text: '問 AI 只附 diff，沒有完整檔案，也沒有「名稱在別處的用處」。' }),
+            h('li', { text: '問 AI 的 @ 只能標這個 PR 改到的檔案。' })
+          ])
+        ] }
+      ];
+      var labels = options.map(function (option) {
+        var input = h('input', { type: 'radio', name: 'settings-worktree', checked: storageInfo.worktree === option.value });
+        var label = h('label', { class: storageInfo.worktree === option.value ? 'on' : '' }, [
+          input, h('span', { class: 'option-body' }, [h('b', { text: option.title })].concat(option.body))
+        ]);
+        input.addEventListener('change', function () {
+          save({ worktree: option.value }, function (ok) {
+            if (!ok) { labels.forEach(function (other, index) { other.querySelector('input').checked = options[index].value === storageInfo.worktree; }); return; }
+            labels.forEach(function (other) { other.classList.toggle('on', other === label); });
+          });
+        });
+        return label;
+      });
+      groups.push(h('div', { class: 'settings-group' }, [
+        groupHead('完整檔案（worktree）── 這個專案', treeMark),
+        h('div', { class: 'events worktree-choice', role: 'radiogroup', 'aria-label': '完整檔案' }, labels),
+        h('p', { class: 'draft-note', text: '改了之後，下一次準備 PR 時生效。改成不建立時，已經有的完整檔案在下一次清理時移除。' })
+      ]));
+    }
+
+    return {
+      node: h('section', { class: 'settings-section', 'aria-label': '暫存空間' }, [
+        h('h3', { text: '暫存空間' }),
+        h('p', { class: 'lead-text', text: 'review 一個 PR 時，會把它那一版的完整檔案放在專案底下，讓 AI 審查與問 AI 讀得到。這些都能重建，清掉不會遺失你的留言、分析結果或問答。' })
+      ].concat(groups)),
+      load: load
+    };
   }
 
   // 「設定」的「送出 review」分頁：預設的結論、「要求修改」的預設說明、核准後要不要問合併
@@ -3556,13 +4255,11 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
   function aiSettingsSection() {
     var section = h('section', { class: 'settings-section', id: 'settings-ai', 'aria-label': '問 AI' });
     var openRows = {}, rowMessages = {}, sectionNotice = '', storeLabel = '鑰匙圈';
+    var timeoutInfo = { default: 300, choices: [300, 600, 1200] };
     function header() {
       return [
         h('h3', { text: '問 AI' }),
-        h('div', null, [
-          h('p', { class: 'draft-note', text: '問的時候，這個 PR 的 diff 與相關的檔案會送到你選的那一家。' }),
-          h('p', { class: 'draft-note', text: '回答只有你看得到，不會送到 Gitea。' })
-        ])
+        h('p', { class: 'lead-text', text: '問的時候，這個 PR 的 diff 與相關的檔案會送到你選的那一家。回答只有你看得到，不會送到 Gitea。' })
       ];
     }
     function load() {
@@ -3579,12 +4276,14 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         return;
       }
       var limits = (res.limits && res.limits.max_context_tokens) || { default: 32000, min: 2000, max: 1000000 };
+      timeoutInfo = (res.limits && res.limits.timeout_seconds) || timeoutInfo;
       storeLabel = res.store || storeLabel;
       // 設定面板讀到的就是最新的：頁面上的「會送到」跟著更新（例如別的分頁改了這個專案的選擇）
       setAiState({
         project: res.project, selected: res.selected,
         providers: (res.providers || []).map(function (row) {
-          return { id: row.id, name: row.name, transport: row.transport, configured: row.configured, ready: row.ready, missing: row.missing, model: row.model };
+          return { id: row.id, name: row.name, transport: row.transport, configured: row.configured, ready: row.ready,
+            missing: row.missing, model: row.model, effort: row.effort, efforts: row.efforts };
         }),
         max_question: res.max_question || aiState.max_question, problem: '', max_files: aiState.max_files
       });
@@ -3592,19 +4291,15 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       var rows = res.providers || [];
       var connected = rows.filter(function (row) { return row.configured; });
       var others = rows.filter(function (row) { return !row.configured; });
-      // 這個專案問哪一家：放在最上面，連接了的那幾家緊接在下面，選與連接不用上下捲
-      section.append(h('div', { class: 'settings-group' }, [
-        h('h4', { text: '這個專案' + (data.pr.repo ? '（' + data.pr.repo + '）' : '') }),
-        !aiState.project ? h('p', { class: 'draft-note', text: '認不出這個專案，這一頁不能選要問哪一家。' })
-          : connected.length ? h('div', { class: 'settings-line' }, [h('span', { text: '問哪一家' }), aiChooser(true)])
-          : h('p', { class: 'draft-note', text: '先在下面連接一家，再回來這裡選。' }),
-        aiState.project ? h('p', { class: 'draft-note', text: '每個專案各自選。沒有選過的專案，不會送出任何東西。' }) : null
-      ]));
-      section.append(h('div', { class: 'settings-group' }, [
-        h('h4', { text: '已連接的（每個專案都看得到）' }),
-        connected.length ? h('div', { class: 'ai-list' }, connected.map(function (row) { return providerRow(row, limits); }))
-          : h('p', { class: 'draft-note', text: '還沒有連接任何一家。' })
-      ]));
+      section.append(projectsGroup(res.projects || [], connected));
+      var connectedGroup = h('div', { class: 'settings-group' }, [h('h4', { text: '已連接的' })]);
+      if (connected.length) {
+        connected.forEach(function (row) { connectedGroup.append(providerCard(row, limits)); });
+        connectedGroup.append(h('p', { class: 'draft-note', text: '每一家的 Effort 選單只列那一家收的級別。查得到模型支援哪幾級的只列支援的；查不到的列出全部，模型不收時改用預設再問一次，回答上方會註明。' }));
+      } else {
+        connectedGroup.append(h('p', { class: 'draft-note', text: '還沒有連接任何一家。' }));
+      }
+      section.append(connectedGroup);
       if (others.length) {
         var tokenRows = others.filter(function (row) { return row.transport !== 'cli'; });
         var cliRows = others.filter(function (row) { return row.transport === 'cli'; });
@@ -3613,81 +4308,153 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         section.append(h('div', { class: 'settings-group' }, h('details', { class: 'ai-more', open: expanded }, [
           h('summary', { text: '連接其他家（' + others.length + ' 家）' }),
           h('div', null, [
-            tokenRows.length ? [h('div', { class: 'flabel', text: '要貼 token 的' }),
-              h('div', { class: 'ai-list' }, tokenRows.map(function (row) { return providerRow(row, limits); }))] : null,
+            tokenRows.length ? [h('div', { class: 'flabel', text: '要貼 token 的' })].concat(tokenRows.map(function (row) { return providerCard(row, limits); })) : null,
             cliRows.length ? [h('div', { class: 'flabel', text: '借用登入的（這台電腦上的命令列工具）' }),
-              h('p', { class: 'draft-note', text: '用工具自己的登入，額度算在那個帳號（公司的 Copilot 算公司的）。' }),
-              h('div', { class: 'ai-list' }, cliRows.map(function (row) { return providerRow(row, limits); }))] : null
+              h('p', { class: 'draft-note', text: '用工具自己的登入，額度算在那個帳號（公司的 Copilot 算公司的）。' })]
+              .concat(cliRows.map(function (row) { return providerCard(row, limits); })) : null
           ])
         ])));
       }
     }
-    function providerRow(row, limits) {
-      var wrap = h('div', { class: 'ai-row', id: 'ai-provider-' + row.id });
-      var toggle = h('button', { class: 'link', 'aria-expanded': String(!!openRows[row.id]), text: openRows[row.id] ? '收起' : row.configured ? '修改' : '連接' });
-      toggle.addEventListener('click', function () { openRows[row.id] = !openRows[row.id]; wrap.replaceWith(providerRow(row, limits)); });
-      // 連接好、可以用、這個專案還沒選它：直接在這一列換成它（仍然是使用者自己按，不會自動挑）
-      var use = row.configured && row.ready && aiState.project && aiState.selected !== row.id
-        ? h('button', { class: 'link strong', text: '這個專案改用它', on: { click: function (ev) {
-            ev.target.disabled = true;
-            api('/api/ai/choose', { provider: row.id }).then(function (res) {
-              ev.target.disabled = false;
-              if (res.ok) setAiState(res.ai); else window.alert(res.message || '沒有存起來。');
-            });
-          } } })
-        : null;
-      wrap.append(h('div', { class: 'ai-row-head' }, [h('b', { text: row.name }), h('span', { class: 'state', text: PageLogic.providerState(row) }), use, toggle]));
-      if (openRows[row.id]) wrap.append(providerForm(row, limits));
-      return wrap;
+    // 每個專案問哪一家：用過的每個專案一列，目前這個專案排第一。只能替清單上的專案選
+    function projectsGroup(projects, connected) {
+      var group = h('div', { class: 'settings-group' }, [h('h4', { text: '每個專案問哪一家' })]);
+      if (!projects.length) {
+        group.append(!aiState.project ? h('p', { class: 'draft-note', text: '認不出這個專案，這一頁不能選要問哪一家。' })
+          : connected.length ? h('div', { class: 'settings-line' }, [h('span', { text: '這個專案問哪一家' }), aiChooser(true)])
+          : h('p', { class: 'draft-note', text: '先在下面連接一家，再回來這裡選。' }));
+        return group;
+      }
+      var list = h('div', { class: 'ai-projects' });
+      projects.forEach(function (project) {
+        var select = h('select', { 'aria-label': project.name + ' 問哪一家' });
+        connected.forEach(function (row) {
+          select.append(h('option', { value: row.id, text: PageLogic.providerLabel(row) + (row.ready ? '' : '（還沒設定好）') }));
+        });
+        select.append(h('option', { value: '', text: '還沒選（不會送出任何東西）' }));
+        select.value = project.provider && connected.some(function (row) { return row.id === project.provider; }) ? project.provider : '';
+        var mark = savedMark();
+        select.addEventListener('change', function () {
+          select.disabled = true;
+          api('/api/ai/choose', { provider: select.value || null, project: project.id }).then(function (res) {
+            select.disabled = false;
+            if (!res.ok) { showSaved(mark, false, res.message || '沒有存起來。'); return; }
+            if (project.current) setAiState(res.ai);  // 「會送到」跟著換；設定面板由 watcher 重新讀取
+            else load();
+          });
+        });
+        list.append(h('div', { class: 'ai-project' }, [
+          h('span', { class: 'who' }, [
+            h('b', { text: project.name || '（沒有名稱）' }),
+            project.current ? h('span', { class: 'tag', text: '這個專案' }) : null,
+            h('span', { class: 'path', text: project.path || '' })
+          ]),
+          h('span', { class: 'pick' }, [select, mark])
+        ]));
+      });
+      group.append(list, h('p', { class: 'draft-note', text: '每個專案各自選，沒選過的專案不會送出任何東西。模型與 Effort 是跟著那一家的，選同一家的專案共用同一組設定。' }));
+      return group;
     }
-    function field(label, control, note, extras) {
-      var labelled = control.tagName === 'INPUT' || control.tagName === 'SELECT';
-      return h('div', { class: 'field' }, [
-        h('label', { class: 'flabel', 'for': labelled ? control.id : null, text: label }),
-        control,
-        note ? h('p', { class: 'draft-note', text: note }) : null,
-        extras && extras.length ? h('p', { class: 'draft-note' }, extras) : null
-      ]);
+    // 一家一張卡：標題列（名稱、狀態、收起／設定、移除）與「正在用的專案」；展開才有表單
+    function providerCard(row, limits) {
+      var open = !!openRows[row.id];
+      var card = h('div', { class: 'ai-card' + (open ? '' : ' closed') + (row.configured ? '' : ' new'), id: 'ai-provider-' + row.id });
+      var toggle = h('button', { class: 'link', 'aria-expanded': String(open), text: open ? '收起' : row.configured ? '設定' : '連接' });
+      toggle.addEventListener('click', function () { openRows[row.id] = !openRows[row.id]; card.replaceWith(providerCard(row, limits)); });
+      var remove = row.configured ? h('button', { class: 'link plain', text: '移除', on: { click: function (ev) {
+        ev.target.disabled = true;
+        api('/api/ai/provider', { id: row.id, remove: true }).then(function (res) {
+          if (!res.ok) { ev.target.disabled = false; window.alert(res.message || '沒有移除。'); return; }
+          setAiState(res.ai);
+          sectionNotice = res.notice || '';
+          load();
+        });
+      } } }) : null;
+      // 標題列只寫裝了沒（命令列工具）或還缺什麼；模型、Effort、正在用的專案寫在下一行
+      var missing = (row.missing || []).filter(function (key) { return key !== 'install'; });
+      var state = row.transport === 'cli'
+        ? (row.installed ? '已安裝' + (row.version ? ' ' + row.version : '') : '這台電腦沒有安裝')
+        : row.configured && !missing.length ? '已連接' : PageLogic.providerState(row);
+      card.append(h('div', { class: 'ai-card-head' }, [
+        h('div', { class: 'ai-card-title' }, [h('b', { text: row.name }), h('span', { class: 'state', text: state }), h('span', { class: 'spacer' }), toggle, remove]),
+        row.configured ? h('span', { class: 'ai-card-sub', text: open
+          ? ((row.used_by || []).length ? '正在用的專案：' + row.used_by.join('、') : '沒有專案在用')
+          : PageLogic.providerLabel(row).split(' · ').slice(1).join(' · ') + '　' + ((row.used_by || []).length ? '正在用的專案：' + row.used_by.join('、') : '沒有專案在用') }) : null
+      ]));
+      if (open) card.append(providerForm(row, limits));
+      return card;
+    }
+    function gridRow(label, control, notes, forId) {
+      return [
+        h('label', { class: 'flabel', 'for': forId || null, text: label }),
+        h('div', { class: 'ai-field' }, [control].concat((notes || []).filter(Boolean).map(function (note) {
+          return typeof note === 'string' ? h('span', { class: 'draft-note', text: note }) : note;
+        })))
+      ];
     }
     function providerForm(row, limits) {
       var cli = row.transport === 'cli';
       var form = h('div', { class: 'ai-form' });
+      var grid = h('div', { class: 'ai-grid' });
       var message = h('div', { class: 'msg', 'aria-live': 'polite' });
+      var mark = savedMark();
       var remembered = rowMessages[row.id];
       if (remembered) { message.className = remembered[0]; message.textContent = remembered[1]; delete rowMessages[row.id]; }
       var url = null, token = null;
+      var current = { model: row.model || '', effort: row.effort || '' };
       if (cli) {
-        form.append(h('p', { class: 'draft-note', text: row.installed
-          ? '這台電腦已經安裝' + (row.version ? '（' + row.version + '）' : '') + '。'
-          : (row.message || '這台電腦沒有安裝這個工具。') }));
+        if (!row.installed) form.append(h('p', { class: 'draft-note', text: row.message || '這台電腦沒有安裝這個工具。' }));
         if (row.login_hint) form.append(h('p', { class: 'draft-note', text: '怎麼登入：' + row.login_hint }));
-        form.append(h('p', { class: 'draft-note', text: '有沒有登入，要等第一次問才知道。問不成功時，頁面會說明原因。' }));
+        if (!row.configured) form.append(h('p', { class: 'draft-note', text: '有沒有登入，要等第一次問才知道。問不成功時，頁面會說明原因。' }));
       } else {
         url = h('input', { type: 'text', id: 'ai-url-' + row.id, value: row.base_url || '', placeholder: row.base_url_hint || '', spellcheck: 'false', autocomplete: 'off' });
-        form.append(field('網址', url, row.base_url_hint && !row.base_url ? '例如 ' + row.base_url_hint : null));
+        appendChildren(grid, gridRow('網址', url, [row.base_url_hint && !row.base_url ? '例如 ' + row.base_url_hint : null], url.id));
         if (row.token !== 'none') {
           token = h('input', { type: 'password', id: 'ai-token-' + row.id, autocomplete: 'off', placeholder: row.token_saved ? '已經存了一把；要換才貼新的' : '貼上 token' });
           var extras = [];
           if (safeUrl(row.token_url)) extras.push(h('a', { href: row.token_url, target: '_blank', rel: 'noopener noreferrer', text: '到 ' + row.name + ' 申請 token' }));
           if (row.token_saved) {
             if (extras.length) extras.push('　');
-            extras.push(h('button', { class: 'link plain', text: '移除已存的 token', on: { click: function () { save({ remove_token: true }); } } }));
+            extras.push(h('button', { class: 'link plain', text: '移除已存的 token', on: { click: function () { saveText({ remove_token: true }); } } }));
           }
-          var tokenField = field(row.token === 'optional' ? 'token（可以不填）' : 'token', token, 'token 只存在這台電腦上，之後不會再顯示在頁面上。', extras);
-      // 存在哪裡（鑰匙圈，或設定檔的路徑與權限）收起來，想知道的人才展開
-      tokenField.append(h('details', { class: 'store-where' }, [h('summary', { text: '存在哪裡' }), storeLabel]));
-      form.append(tokenField);
+          appendChildren(grid, gridRow(row.token === 'optional' ? 'token（可以不填）' : 'token', token, [
+            'token 只存在這台電腦上，之後不會再顯示在頁面上。',
+            extras.length ? h('span', { class: 'draft-note' }, extras) : null,
+            h('details', { class: 'store-where' }, [h('summary', { text: '存在哪裡' }), storeLabel])
+          ], token.id));
         }
       }
-      var model = h('input', { type: 'text', id: 'ai-model-' + row.id, value: row.model || '', spellcheck: 'false', autocomplete: 'off',
-        placeholder: cli ? '可以不填，不填就用工具自己的預設' : '模型名稱' });
-      var modelPick = h('span');
-      var modelNote = h('p', { class: 'draft-note' });
-      form.append(h('div', { class: 'field' }, [
-        h('label', { class: 'flabel', 'for': model.id, text: cli ? '模型（可以不填）' : '模型' }),
-        h('div', { class: 'row' }, [model, modelPick]),
-        modelNote
-      ]));
+      // 模型：查得到清單就用選單（命令列工具第一項是「工具的預設」、最後一項是「自己填…」），查不到就自己填
+      var modelInput = h('input', { type: 'text', id: 'ai-model-' + row.id, value: current.model, spellcheck: 'false', autocomplete: 'off',
+        placeholder: cli ? '不填就用工具自己的預設' : '模型名稱' });
+      var modelSelect = h('select', { id: 'ai-model-pick-' + row.id, 'aria-label': row.name + ' 的模型', hidden: true });
+      var modelMeta = h('span', { class: 'draft-note' });
+      var modelNote = h('span', { class: 'draft-note' });
+      var models = [];
+      var modelBox = h('div', { class: 'ai-model' }, [modelSelect, modelInput]);
+      appendChildren(grid, gridRow('模型', modelBox, [modelMeta, modelNote], modelInput.id));
+      // Effort：這一家提供才有；選單只列這個模型支援的級別（查不到就列文件上的全部）
+      var effortSelect = null;
+      if ((row.efforts || []).length) {
+        effortSelect = h('select', { id: 'ai-effort-' + row.id });
+        appendChildren(grid, gridRow('Effort', effortSelect, [row.effort_self_downgrade
+          ? '調高會想得比較久，也比較花額度。模型不收你選的那一級時，工具會自己降到它收的最高一級。'
+          : '調高會想得比較久，也比較花額度。模型不收你選的那一級時，會改用預設再問一次，回答上方會註明。'], effortSelect.id));
+      }
+      function selectedModel() {
+        return models.filter(function (item) { return item.id === current.model; })[0] || null;
+      }
+      function fillEffort() {
+        if (!effortSelect) return;
+        effortSelect.textContent = '';
+        effortSelect.append(h('option', { value: '', text: '照預設' }));
+        PageLogic.effortChoices(row.efforts, selectedModel(), current.effort).forEach(function (level) {
+          effortSelect.append(h('option', { value: level, text: level }));
+        });
+        effortSelect.value = current.effort;
+      }
+      fillEffort();
+      // 一次最多附上多少內容
       var choices = CONTEXT_CHOICES.filter(function (n) { return n >= limits.min && n <= limits.max; });
       if (choices.indexOf(row.max_context_tokens) < 0) choices.push(row.max_context_tokens);
       choices.sort(function (a, b) { return a - b; });
@@ -3695,58 +4462,108 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         return h('option', { value: String(n), text: '約 ' + TOKEN_FMT(n) + ' token' + (n === limits.default ? '（預設）' : '') });
       }));
       limit.value = String(row.max_context_tokens || limits.default);
-      form.append(field('一次最多附上多少內容', limit, '超過時先省略離問題比較遠的檔案。中文估得偏少，請留點餘裕。'));
+      appendChildren(grid, gridRow('一次最多附上多少內容', limit, ['超過時先省略離問題比較遠的檔案。中文估得偏少，請留點餘裕。'], limit.id));
+      // 一次提問最多等多久（以前只存在設定檔裡）
+      var waits = (timeoutInfo.choices || [300, 600, 1200]).slice();
+      if (row.timeout_seconds && waits.indexOf(row.timeout_seconds) < 0) { waits.push(row.timeout_seconds); waits.sort(function (a, b) { return a - b; }); }
+      var wait = h('select', { id: 'ai-wait-' + row.id }, waits.map(function (n) {
+        var minutes = n % 60 ? n + ' 秒' : (n / 60) + ' 分鐘';
+        return h('option', { value: String(n), text: minutes + (n === timeoutInfo.default ? '（預設）' : '') });
+      }));
+      wait.value = String(row.timeout_seconds || timeoutInfo.default);
+      appendChildren(grid, gridRow('一次提問最多等多久', wait, [(row.efforts || []).length ? 'Effort 調到 xhigh 以上時，建議一起調長。' : null], wait.id));
+      form.append(grid);
       if (row.note) form.append(h('p', { class: 'draft-note', text: row.note }));
-      var saveButton = h('button', { class: 'outline', text: row.configured ? '儲存' : '連接', on: { click: function () { save({}); } } });
-      form.append(h('div', { class: 'row' }, [
-        saveButton,
-        row.configured ? h('button', { class: 'link plain', text: '移除這一家', on: { click: function () { save({ remove: true }); } } }) : null
-      ]), message);
 
-      function save(extra) {
-        var payload = { id: row.id };
-        if (extra.remove) payload.remove = true;
-        else {
-          if (url) payload.base_url = url.value.trim();
-          payload.model = model.value.trim();
-          if (extra.remove_token) payload.remove_token = true;
-          else if (token && token.value.trim()) payload.token = token.value.trim();
-          payload.max_context_tokens = Number(limit.value);
-        }
+      // 已連接的：選單改了馬上存；網址、token、自己填的模型按「儲存」。還沒連接的：全部填好按「連接」
+      var saveButton = h('button', { class: 'outline', text: row.configured ? '儲存' : '連接', on: { click: function () { saveText({}); } } });
+      form.append(h('div', { class: 'row' }, [saveButton, mark]), message);
+      function modelValue() {
+        return !modelSelect.hidden && modelSelect.value !== '__custom' ? modelSelect.value : modelInput.value.trim();
+      }
+      function post(payload, after) {
         message.className = 'msg';
-        message.textContent = '儲存中…';
-        saveButton.disabled = true;
-        api('/api/ai/provider', payload).then(function (res) {
-          if (token) token.value = '';
-          saveButton.disabled = false;
-          if (!res.ok) { message.className = 'msg error'; message.textContent = res.message || '沒有存起來。'; return; }
+        message.textContent = '';
+        mark.className = 'saved';
+        mark.textContent = '儲存中…';
+        return api('/api/ai/provider', Object.assign({ id: row.id }, payload)).then(function (res) {
+          if (!res.ok) { showSaved(mark, false, res.message || '沒有存起來。'); return; }
           setAiState(res.ai);
-          openRows[row.id] = !res.removed;
-          if (!res.removed) rowMessages[row.id] = ['msg good', '已儲存。' + (res.notice || '')];
-          else sectionNotice = res.notice || '';
-          load();
+          if (res.row) { row.model = res.row.model; row.effort = res.row.effort; row.max_context_tokens = res.row.max_context_tokens; row.timeout_seconds = res.row.timeout_seconds; }
+          showSaved(mark, true);
+          if (res.notice) { message.className = 'msg good'; message.textContent = res.notice; }
+          if (after) after(res);
         });
       }
-      // 模型能查清單就給選單（查不到就自己填）。命令列工具與只能自己填的列不查
-      if (!cli && row.models === 'list' && row.configured && (row.token_saved || row.token !== 'required')) {
-        modelNote.textContent = '查模型清單中…';
-        api('/api/ai/models', { id: row.id }).then(function (res) {
-          var models = (res && res.ok && !res.manual && res.models) || [];
-          if (!models.length) { modelNote.textContent = (res && res.message) || '查不到模型清單，請直接填模型名稱。'; return; }
-          modelNote.textContent = '從清單選，或直接填。';
-          var select = h('select', { 'aria-label': row.name + ' 的模型清單' }, [h('option', { value: '', text: '從清單選…' })].concat(models.map(function (item) {
-            return h('option', { value: item.id, text: item.name && item.name !== item.id ? item.name + '（' + item.id + '）' : item.id });
-          })));
-          select.value = models.some(function (item) { return item.id === model.value; }) ? model.value : '';
-          select.addEventListener('change', function () { if (select.value) model.value = select.value; });
-          modelPick.append(select);
+      function saveText(extra) {
+        var payload = {};
+        if (url) payload.base_url = url.value.trim();
+        payload.model = modelValue();
+        if (extra.remove_token) payload.remove_token = true;
+        else if (token && token.value.trim()) payload.token = token.value.trim();
+        if (!row.configured) {
+          payload.max_context_tokens = Number(limit.value);
+          payload.timeout_seconds = Number(wait.value);
+          if (effortSelect) payload.effort = effortSelect.value;
+        }
+        saveButton.disabled = true;
+        post(payload, function (res) {
+          if (token) token.value = '';
+          openRows[row.id] = true;
+          if (!row.configured) { rowMessages[row.id] = ['msg good', '已連接。' + (res.notice || '')]; load(); }
+        }).then(function () { saveButton.disabled = false; });
+      }
+      function autoSave(payload) { if (row.configured) post(payload); }
+      modelSelect.addEventListener('change', function () {
+        var custom = modelSelect.value === '__custom';
+        modelInput.hidden = !custom;
+        if (custom) { modelInput.focus(); return; }
+        current.model = modelSelect.value;
+        fillEffort();
+        autoSave({ model: current.model });
+      });
+      if (effortSelect) effortSelect.addEventListener('change', function () { current.effort = effortSelect.value; autoSave({ effort: current.effort }); });
+      limit.addEventListener('change', function () { autoSave({ max_context_tokens: Number(limit.value) }); });
+      wait.addEventListener('change', function () { autoSave({ timeout_seconds: Number(wait.value) }); });
+
+      function showModels(res, refreshed) {
+        models = (res && res.ok && !res.manual && res.models) || [];
+        if (!models.length) {
+          modelSelect.hidden = true;
+          modelInput.hidden = false;
+          modelMeta.textContent = (res && res.message) || '查不到模型清單，請直接填模型名稱。';
+          return;
+        }
+        modelSelect.textContent = '';
+        if (cli) modelSelect.append(h('option', { value: '', text: '工具的預設' }));
+        models.forEach(function (item) {
+          modelSelect.append(h('option', { value: item.id, text: item.name && item.name !== item.id ? item.name + '（' + item.id + '）' : item.id }));
         });
+        modelSelect.append(h('option', { value: '__custom', text: '自己填…' }));
+        var known = current.model === '' ? cli : models.some(function (item) { return item.id === current.model; });
+        modelSelect.value = known ? current.model : '__custom';
+        modelSelect.hidden = false;
+        modelInput.hidden = known;
+        var when = clockTime(res.fetched_at);
+        var again = h('button', { class: 'link plain', type: 'button', text: '重新查', on: { click: function () { loadModels(true); } } });
+        modelMeta.textContent = '';
+        modelMeta.append(models.length + ' 個' + (when ? '，' + when + ' 讀的' : '') + (refreshed ? '（剛重新查過）' : '') + '　', again);
+        modelNote.textContent = res.note || '';
+        fillEffort();
+      }
+      function loadModels(refresh) {
+        modelMeta.textContent = refresh ? '重新查模型清單中…' : '查模型清單中…';
+        api('/api/ai/models', { id: row.id, refresh: !!refresh }).then(function (res) { showModels(res, refresh); });
+      }
+      // 能查清單的才查：命令列工具（沒安裝就不查）、要貼 token 的在存好 token 之後
+      if (cli ? row.installed : row.models === 'list' && row.configured && (row.token_saved || row.token !== 'required')) {
+        loadModels(false);
       } else if (!cli && row.models === 'manual') {
-        modelNote.textContent = row.id === 'azure-openai' ? '填部署的名稱。' : '請直接填模型名稱。';
+        modelMeta.textContent = row.id === 'azure-openai' ? '填部署的名稱。' : '請直接填模型名稱。';
       }
       return form;
     }
-    // 在別的地方（例如「會送到」的選單）換了這個專案問哪一家：列表上「這個專案正在用」跟著改
+    // 在別的地方（例如「會送到」的選單）換了這個專案問哪一家：清單跟著改
     var shownSelected = aiState.selected;
     aiWatchers.push(function () {
       if (!section.isConnected) return false;
@@ -3761,12 +4578,16 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
   // 存在這台電腦上（preferences.json 等）。左邊是分頁：送出 review／排程預先分析／問 AI，一次只看一頁，不用上下捲來捲去。
   // focus：'ai' 時打開「問 AI」那一頁（從問 AI 的入口過來的）
   function openSettings(focus) {
+    closeOverlays();
     var old = document.getElementById('settings-dialog');
     if (old) old.remove();
     var sendSection = sendSettingsSection();
-    var panes = [['send', '送出 review', sendSection.node], ['prerun', '排程預先分析', prerunSettingsSection()]];
+    var prerunSection = prerunSettingsSection();
+    var panes = [['send', '送出 review', sendSection.node], ['prerun', '排程預先分析', prerunSection.node]];
     if (aiOn) panes.push(['ai', '問 AI', aiSettingsSection()]);
-    var current = focus === 'ai' && aiOn ? 'ai' : 'send';
+    var storageSection = storageInfo.available ? storageSettingsSection() : null;
+    if (storageSection) panes.push(['storage', '暫存空間', storageSection.node]);
+    var current = panes.some(function (pane) { return pane[0] === focus; }) ? focus : 'send';
     var tabs = panes.map(function (pane) {
       return h('button', { role: 'tab', id: 'settings-tab-' + pane[0], 'aria-controls': 'settings-pane-' + pane[0],
         'aria-selected': String(pane[0] === current), text: pane[1] });
@@ -3780,6 +4601,10 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         tabs[index].setAttribute('aria-selected', String(pane[0] === id));
         paneNodes[index].hidden = pane[0] !== id;
       });
+      // 暫存的大小在打開這個分頁時才量（走過整個 worktree 要一兩秒），不擋住設定視窗
+      if (id === 'storage' && storageSection) storageSection.load();
+      // 排程的現況在打開這個分頁時才讀（要問三個工具的版本）
+      if (id === 'prerun') prerunSection.load();
     }
     tabs.forEach(function (tab, index) { tab.addEventListener('click', function () { select(panes[index][0]); }); });
     var dialog = h('dialog', { id: 'settings-dialog', 'aria-label': '設定' }, [
@@ -3801,6 +4626,8 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     document.body.append(dialog);
     if (dialog.showModal) dialog.showModal(); else dialog.setAttribute('open', '');
     tabs.forEach(function (tab, index) { if (panes[index][0] === current) tab.focus(); });
+    if (current === 'storage' && storageSection) storageSection.load();
+    if (current === 'prerun') prerunSection.load();
   }
 
   function scrollToNode(node) {
@@ -3886,7 +4713,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         card.append(h('div', { class: 'score' }, [
           h('div', null, [
             h('div', { class: 'total' }, [String(analysis.score.total), h('small', { text: ' / 100' })]),
-            analysis.score.meaning ? h('div', { class: 'meaning', text: analysis.score.meaning }) : null
+            analysis.score.meaning ? h('div', { class: 'meaning' }, richText(analysis.score.meaning)) : null
           ]),
           analysis.score.items.length ? h('table', { class: 'items' }, h('tbody', null, analysis.score.items.map(function (item) {
             return h('tr', null, [
@@ -3902,13 +4729,11 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         var order = { P0: 0, P1: 1, P2: 2 };
         var sorted = findings.slice().sort(function (a, b) { return order[a.severity] - order[b.severity]; });
         card.append(h('div', { class: 'finding-index' }, sorted.map(function (finding) {
-          var where = finding.anchor === 'general' ? '整體'
-            : finding.path.split('/').pop() + (finding.line != null ? ':' + finding.line : '');
           return h('a', { href: '#finding-' + finding.id, on: { click: function (ev) { ev.preventDefault(); goToFinding(finding); } } }, [
             h('span', { class: 'sev ' + finding.severity, text: sevLabel(finding.severity) }),
             h('span', { class: 'fid', text: finding.id }),
-            h('span', null, richText(finding.title || finding.body.split('\n')[0])),
-            h('span', { class: 'where', text: where })
+            h('span', { class: 'ftitle' }, richText(finding.title || finding.body.split('\n')[0])),
+            whereNode(finding.anchor === 'general' ? {} : { path: finding.path, line: finding.line, side: finding.side })
           ]);
         })));
       } else {
@@ -4114,6 +4939,17 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
   }
   if (systemDark && systemDark.addEventListener) systemDark.addEventListener('change', applyTheme);
 
+  // 浮在頁面上的東西（圖例、「檢視」選單、設定視窗、送出視窗）一次只開一個：開其中一個就先關掉其他的。
+  // 每一個登記一個「關掉它」的函式；closeOverlays(name) 關掉 name 以外的全部
+  var overlayClosers = {};
+  function closeOverlays(except) {
+    Object.keys(overlayClosers).forEach(function (name) { if (name !== except) overlayClosers[name](); });
+  }
+  function closeOpenDialogs() {
+    [].slice.call(document.querySelectorAll('dialog[open]:not([data-busy])')).forEach(function (dialog) { dialog.close(); });
+  }
+  overlayClosers.dialog = closeOpenDialogs;
+
   // 圖例：使用者想看時才打開。每一項都是頁面上真正的樣子，旁邊寫它的意思；不做一進來就跳出來的教學。
   function buildLegend() {
     var rows = [
@@ -4156,12 +4992,18 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     var legend = buildLegend();
     var legendBtn = h('button', { 'aria-expanded': 'false', 'aria-controls': 'legend', text: '圖例' });
     function setLegend(open) {
+      if (open) closeOverlays('legend');
       legend.hidden = !open;
       legendBtn.setAttribute('aria-expanded', String(open));
     }
+    overlayClosers.legend = function () { if (!legend.hidden) setLegend(false); };
+    // 關掉的方式：再按一次「圖例」、「關閉」、Esc，或點面板以外的地方
     legendBtn.addEventListener('click', function () { setLegend(legend.hidden); });
     legend.querySelector('button').addEventListener('click', function () { setLegend(false); legendBtn.focus(); });
     document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && !legend.hidden) setLegend(false); });
+    document.addEventListener('click', function (ev) {
+      if (!legend.hidden && !legend.contains(ev.target) && !legendBtn.contains(ev.target)) setLegend(false);
+    });
     document.body.append(legend);
 
     var notesBtn = annotations.length ? h('button', { 'aria-pressed': 'true', text: '顯示導讀註解' }) : null;
@@ -4203,13 +5045,16 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     document.addEventListener('click', function (ev) {
       if (menu.open && !menu.contains(ev.target)) menu.open = false;
     });
+    menu.addEventListener('toggle', function () { if (menu.open) closeOverlays('menu'); });
+    overlayClosers.menu = function () { if (menu.open) menu.open = false; };
 
     // 專案有不只一個來源時，服務會給 pr.remote，標出這是哪個來源的 PR（各個來源的編號各算各的）
     var sub = [pr.remote ? '來源 ' + pr.remote : '', pr.repo, pr.head_ref ? pr.head_ref + ' → ' + pr.base_ref : pr.base_ref, shortSha(round.head_sha), pr.author]
       .filter(Boolean).join(' · ');
     document.getElementById('topbar').append(
       h('div', { class: 'title' }, [
-        h('b', { text: '#' + pr.number + ' ' + (pr.title || '（沒有讀到標題）') }),
+        // 標題太長會被截斷：滑過去看完整的字
+        h('b', { text: '#' + pr.number + ' ' + (pr.title || '（沒有讀到標題）'), title: '#' + pr.number + ' ' + (pr.title || '') }),
         h('div', { class: 'sub', text: sub })
       ]),
       h('div', { class: 'tools' }, [
@@ -4292,11 +5137,22 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       var before = nodes.filter(function (node) { return node.getBoundingClientRect().top < offset - 4; });
       target = before[before.length - 1];
     }
-    if (target) scrollToNode(target);
+    if (!target) return;
+    // 意見捲到畫面中間（和從索引點過去一樣）：捲到頂端會被固定在上方的檔案標題列蓋住
+    if (selector === '.finding') target.scrollIntoView({ block: 'center', behavior: SCROLL });
+    else scrollToNode(target);
   }
 
   var main = document.getElementById('main');
   var topbar = buildTopbar();
+  if (data.full_files === false) {
+    // 這個專案設成「不建立完整檔案」：代價直接寫在最上面，不藏在設定裡
+    main.append(h('div', { class: 'card banner nofiles', role: 'note' }, [
+      h('b', { text: '這個 PR 沒有完整檔案' }),
+      h('span', { text: 'AI 審查可能少看呼叫端；問 AI 只會附 diff。' }),
+      live && storageInfo.available ? h('button', { class: 'link', type: 'button', text: '到設定更改', on: { click: function () { openSettings('storage'); } } }) : null
+    ]));
+  }
   main.append(buildOverview());
   data.groups.forEach(function (group, index) { main.append(buildGroup(group, index)); });
   main.append(h('p', { class: 'help' }, [
@@ -4316,7 +5172,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
   document.addEventListener('keydown', function (ev) {
     var action = PageLogic.keyAction({
       key: ev.key, shiftKey: ev.shiftKey, metaKey: ev.metaKey, ctrlKey: ev.ctrlKey, altKey: ev.altKey,
-      tag: (ev.target && ev.target.tagName) || ''
+      tag: (ev.target && ev.target.tagName) || '', modal: !!document.querySelector('dialog[open]')
     });
     if (action === 'next-file') jump('section.file', 1);
     else if (action === 'prev-file') jump('section.file', -1);
@@ -4330,13 +5186,12 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     }
   });
 
-  // 回到這個分頁時讀一次即時狀態：分頁開著的期間可能已經準備好新的一輪，舊分頁要馬上顯示自己過期了
+  // 回到這個分頁時一律讀一次即時狀態：分頁開著的期間可能已經準備好新的一輪（舊分頁要馬上顯示自己過期了），
+  // 使用者也可能剛在 Gitea 上解決或回覆了討論。服務那邊的快取超過 10 秒就重新向 Gitea 讀（max_age）
   if (live) {
-    var lastLiveRead = Date.now();
     document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState !== 'visible' || Date.now() - lastLiveRead < 30000) return;
-      lastLiveRead = Date.now();
-      readLive(5000).then(function (res) { if (res && res.ok && res.live) applyLiveQuiet(res.live); });
+      if (document.visibilityState !== 'visible') return;
+      readLive(5000, false, LIVE_MAX_AGE).then(function (res) { if (res && res.ok && res.live) applyLiveQuiet(res.live); });
     });
   }
 

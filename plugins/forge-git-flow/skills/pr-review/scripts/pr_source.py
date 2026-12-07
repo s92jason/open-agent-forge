@@ -568,6 +568,18 @@ def supports_resolve(version: str) -> Optional[bool]:
     return None if parsed is None else parsed >= _RESOLVE_MIN_VERSION
 
 
+# 回覆一則 review 留言的 API（POST …/pulls/{index}/comments/{id}/replies）從 Gitea 1.27 才有：
+# 依 routers/api/v1/api.go，release/v1.26 沒有、release/v1.27 有。回覆掛在被回覆那一則的 review 底下，
+# 對話頁面也會接在原本那一串裡；1.26 以前只能在同一行另外留一則（變成新的一份 review）。
+_REPLY_MIN_VERSION = (1, 27)
+
+
+def supports_reply_api(version: str) -> bool:
+    """這個版本的 Gitea 有沒有回覆留言的 API。認不出版本時當成沒有（照 1.26 的做法在同一行留言，一定送得出去）。"""
+    parsed = gitea_version(version)
+    return parsed is not None and parsed >= _REPLY_MIN_VERSION
+
+
 # 對已關閉或已合併的 PR「核准」或「要求修改」：1.22 起被拒絕（services/pull/review.go 的 ErrSubmitReviewOnClosedPR，
 # API 回 422）；release/v1.19～v1.21 沒有這個檢查，照樣收下。「只留言」在每個版本都可以。
 _CLOSED_VERDICT_BLOCKED_SINCE = (1, 22)
@@ -594,16 +606,32 @@ def _repo_api(base_url: str, owner: str, repo: str) -> str:
     )
 
 
-def _paged(url: str, token: Optional[str], timeout: float) -> List[Dict[str, Any]]:
-    """讀完一個分頁的清單端點。"""
+def _paged(url: str, token: Optional[str], timeout: float, *, until_empty: bool = False) -> List[Dict[str, Any]]:
+    """讀完一個分頁的清單端點。
+
+    同一個 ``id`` 再出現就略過；一整頁都是讀過的（伺服器不理 ``page`` 參數）就停，不會重複讀到上限。
+    ``until_empty``：讀到空頁為止，不因為一頁不到 ``limit`` 筆就停。review 清單要用它：伺服器可能把一頁的筆數
+    壓得比 ``limit`` 低，也會在分頁之後才濾掉別人還沒送出的 review，所以一頁不滿不代表沒有下一頁。
+    """
     items: List[Dict[str, Any]] = []
+    seen: set = set()
     for page in range(1, _MAX_PAGES + 1):
         separator = "&" if "?" in url else "?"
         chunk = _api_get(f"{url}{separator}limit={_PAGE_SIZE}&page={page}", token, timeout)
-        if not isinstance(chunk, list):
+        if not isinstance(chunk, list) or not chunk:
             break
-        items.extend(item for item in chunk if isinstance(item, dict))
-        if len(chunk) < _PAGE_SIZE:
+        fresh = 0
+        for item in chunk:
+            if not isinstance(item, dict):
+                continue
+            key = item.get("id")
+            if key is not None:
+                if key in seen:
+                    continue
+                seen.add(key)
+            items.append(item)
+            fresh += 1
+        if not fresh or (not until_empty and len(chunk) < _PAGE_SIZE):
             break
     return items
 
@@ -624,11 +652,17 @@ def fetch_reviews(
 
     回傳 ``{"reviews": [...], "comments": [...]}``。留言的 ``line`` 是它留下當時的行號：
     Gitea 的 ``position`` 是新檔行號、``original_position`` 是舊檔行號（留在被刪除的行上）。
+
+    - review 清單讀到空頁為止（見 :func:`_paged` 的 ``until_empty``）。
+    - 一份 review 的留言（``…/reviews/{id}/comments``）**不分頁**：``page``、``limit`` 會被忽略、每次都回整份，
+      所以每份 review 只讀一次；留言再用 id 去重複。這支 API 也會回傳已經過期的留言、跨行的順序不固定，
+      怎麼分串由 review 服務決定（``pr_server`` 的 ``thread_roots``）。
     """
     root = f"{_repo_api(base_url, owner, repo)}/pulls/{int(number)}/reviews"
     reviews: List[Dict[str, Any]] = []
     comments: List[Dict[str, Any]] = []
-    for raw in _paged(root, token, timeout):
+    seen_comments: set = set()
+    for raw in _paged(root, token, timeout, until_empty=True):
         review_id = raw.get("id")
         user = (raw.get("user") or {}).get("login") or ""
         state = raw.get("state") or ""
@@ -649,7 +683,11 @@ def fetch_reviews(
         )
         if not raw.get("comments_count", 1):
             continue
-        for item in _paged(f"{root}/{review_id}/comments", token, timeout):
+        listed = _api_get(f"{root}/{review_id}/comments", token, timeout)
+        for item in listed if isinstance(listed, list) else []:
+            if not isinstance(item, dict) or item.get("id") in seen_comments:
+                continue
+            seen_comments.add(item.get("id"))
             old_line = item.get("original_position") or 0
             new_line = item.get("position") or 0
             comments.append(
@@ -760,6 +798,29 @@ def set_comment_resolved(
         raise
 
 
+def reply_to_comment(
+    base_url: str, owner: str, repo: str, number: int, comment_id: int, token: str, body: str, timeout: float = 30.0
+) -> Dict[str, Any]:
+    """回覆一則 review 留言（``POST …/pulls/{index}/comments/{id}/replies``，內容 ``{"body"}``，成功回 201）。
+
+    Gitea 1.27 以上才有（見 :func:`supports_reply_api`）。回覆掛在被回覆那一則所屬的 review 底下，
+    所以在 Gitea 的檔案變更頁面與對話頁面都接在原本那一串裡。一則一個請求。
+    """
+    url = f"{_repo_api(base_url, owner, repo)}/pulls/{int(number)}/comments/{int(comment_id)}/replies"
+    try:
+        result = _api_request(url, token, timeout, {"body": body})
+    except PrMetadataError as exc:
+        if exc.status in (404, 405):
+            raise PrMetadataError(
+                "被回覆的那一則留言已經不在了，或這台 Gitea 不能用回覆的方式送出",
+                status=exc.status, cause="unsupported",
+            ) from exc
+        raise
+    if not isinstance(result, dict):
+        return {"id": None, "url": ""}
+    return {"id": result.get("id"), "url": result.get("html_url") or ""}
+
+
 def create_review(
     base_url: str,
     owner: str,
@@ -774,7 +835,7 @@ def create_review(
 ) -> Dict[str, Any]:
     """送出一份 review（``POST …/pulls/{index}/reviews``）。
 
-    本模組會寫入 Gitea 的函式只有三個：這一個、:func:`set_comment_resolved`，以及 :func:`merge_pull`。
+    本模組會寫入 Gitea 的函式只有四個：這一個、:func:`reply_to_comment`、:func:`set_comment_resolved`，以及 :func:`merge_pull`。
 
     ``comments`` 的每一項是 ``{"path", "body", "side", "line"}``；Gitea 的行內留言只能掛在單一行上。
     """

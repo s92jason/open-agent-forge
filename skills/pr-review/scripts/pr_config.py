@@ -53,6 +53,13 @@ MAX_PRERUN_LIMIT = 999
 PULL_PRERUN_FILE = "prerun.json"
 _KEEP: Any = object()
 # 送出視窗預設選哪個結論：auto 依留言與 PR 的狀態決定；comment 永遠先選「只留言」（v1.5.0 以前的行為）
+# 暫存（<repo>/.ai-artifacts/pr-review/ 底下的 worktree、chunks、頁面）的自動清理。所有專案共用，存在 preferences.json 的 cleanup。
+# None 是「不自動清」（那一條規則不套用，按「現在清理」也一樣）
+CLEANUP_CLOSED_DAYS = (1, 3, 7, 14)  # PR 已合併或關閉：知道之後幾天移除整份暫存
+CLEANUP_IDLE_DAYS = (7, 14, 30)  # PR 還開著但很久沒開：幾天沒開就只移除 worktree
+CLEANUP_MAX_WORKTREES = (3, 5, 10)  # 所有 PR 的 worktree 最多留幾個（每個專案各算），超過時從最久沒開的開始移除
+DEFAULT_CLEANUP = {"auto": True, "closed_days": 3, "idle_days": 14, "max_worktrees": 5}
+
 DEFAULT_EVENT_RULES = ("auto", "comment")
 # 選「要求修改」而沒有整體留言時自動帶入的說明；{n} 換成會送出的行內留言數。存成空字串代表不自動帶入
 DEFAULT_REQUEST_CHANGES_TEXT = "請參考行內的 {n} 則留言修改，改好後再請我看一次。"
@@ -259,6 +266,33 @@ def save_prerun_settings(
     return True
 
 
+def load_schedule_settings() -> Dict[str, Any]:
+    """設定頁的排程（pr-review 自己掛的系統排程）：開關、星期、時間、用哪個工具跑、模型、Effort。
+
+    時間只存在這裡；系統排程是照它產生的（``pr_schedule.install``）。沒存過或內容不認得的欄位用預設值（關著、工作日 08:30、Claude Code）。
+    """
+    import pr_schedule as sched  # 用到才載入：它會帶進命令列工具的模組，其他地方讀設定不用付這個成本
+
+    return sched.normalize_settings(_load_preferences().get("schedule"))
+
+
+def save_schedule_settings(**fields: Any) -> bool:
+    """修改排程的設定，沒給的欄位不動；有一項不合格或寫不進去時回傳 ``False``，也不會動到其他欄位。"""
+    import pr_schedule as sched
+
+    if not fields or any(not sched.validate_change(key, value) for key, value in fields.items()):
+        return False
+    settings = load_schedule_settings()
+    settings.update(fields)
+    preferences = _load_preferences()
+    preferences["schedule"] = sched.normalize_settings(settings)
+    try:
+        write_private(preferences_path(), json.dumps(preferences, ensure_ascii=False, indent=2) + "\n")
+    except OSError:
+        return False
+    return True
+
+
 def load_review_settings() -> Dict[str, Any]:
     """review 頁面「設定」裡的值；沒存過或內容不認得的欄位用預設值。
 
@@ -308,6 +342,49 @@ def save_review_settings(
     return True
 
 
+_CLEANUP_CHOICES = {
+    "closed_days": CLEANUP_CLOSED_DAYS, "idle_days": CLEANUP_IDLE_DAYS, "max_worktrees": CLEANUP_MAX_WORKTREES,
+}
+
+
+def _valid_cleanup(field: str, value: Any) -> bool:
+    if field == "auto":
+        return isinstance(value, bool)
+    choices = _CLEANUP_CHOICES.get(field)
+    return choices is not None and (value is None or (isinstance(value, int) and not isinstance(value, bool) and value in choices))
+
+
+def load_cleanup_settings() -> Dict[str, Any]:
+    """暫存自動清理的設定；沒存過或內容不認得的欄位用 :data:`DEFAULT_CLEANUP`。
+
+    - ``auto``：準備 PR、開頁面、排程預跑的時候要不要順手清（關掉之後只有按「現在清理」或用說的才清）
+    - ``closed_days``：PR 已合併或關閉，知道之後幾天移除整份暫存（``None`` 不自動清）
+    - ``idle_days``：PR 還開著、幾天沒開就只移除 worktree（``None`` 不自動清）
+    - ``max_worktrees``：一個專案最多留幾個 PR 的 worktree，超過時從最久沒開的開始移除（``None`` 不限）
+    """
+    raw = _load_preferences().get("cleanup")
+    saved = raw if isinstance(raw, dict) else {}
+    return {
+        field: saved[field] if field in saved and _valid_cleanup(field, saved[field]) else default
+        for field, default in DEFAULT_CLEANUP.items()
+    }
+
+
+def save_cleanup_settings(**fields: Any) -> bool:
+    """修改暫存清理的設定（只改傳進來的欄位，``None`` 是「不自動清」／「不限」）；不認得的欄位或值、寫不進去時回傳 ``False``。"""
+    if not fields or any(field not in DEFAULT_CLEANUP or not _valid_cleanup(field, value) for field, value in fields.items()):
+        return False
+    settings = load_cleanup_settings()
+    settings.update(fields)
+    preferences = _load_preferences()
+    preferences["cleanup"] = settings
+    try:
+        write_private(preferences_path(), json.dumps(preferences, ensure_ascii=False, indent=2) + "\n")
+    except OSError:
+        return False
+    return True
+
+
 def projects_path() -> Path:
     """「用過的專案」清單的路徑。"""
     return config_dir() / "projects.json"
@@ -317,7 +394,8 @@ def load_projects() -> List[Dict[str, Any]]:
     """用過 pr-review 的專案，照記下的先後排列；檔案不存在或格式不對時是空的。
 
     每一項有 ``id``（同一個 repo 的每個 worktree 都一樣）、``path``（最近一次使用的資料夾）、
-    ``prerun``（排程預先分析時要不要包含它）、``scope``（這個專案自己設的範圍；``None`` 是沿用整體的設定）與 ``added_at``。
+    ``prerun``（排程預先分析時要不要包含它）、``scope``（這個專案自己設的範圍；``None`` 是沿用整體的設定）、
+    ``worktree``（準備 PR 時要不要建立完整檔案；預設要）與 ``added_at``。
     """
     try:
         raw = json.loads(projects_path().read_text(encoding="utf-8"))
@@ -339,6 +417,8 @@ def load_projects() -> List[Dict[str, Any]]:
                 "prerun": item.get("prerun") is not False,
                 # 沒有這一欄（舊資料）或內容不認得：沿用整體的範圍
                 "scope": item.get("scope") if item.get("scope") in PRERUN_SCOPES else None,
+                # 只有明確寫成 false 才是「不建立完整檔案」
+                "worktree": item.get("worktree") is not False,
                 "added_at": added_at if isinstance(added_at, str) else "",
             }
         )
@@ -350,6 +430,8 @@ def _project_record(project: Dict[str, Any]) -> Dict[str, Any]:
     record = {key: project[key] for key in ("id", "path", "prerun", "added_at") if key in project}
     if project.get("scope") in PRERUN_SCOPES:
         record["scope"] = project["scope"]
+    if project.get("worktree") is False:
+        record["worktree"] = False  # 預設（建立）不寫，舊版讀得懂
     return record
 
 
@@ -383,6 +465,16 @@ def remember_project(project_id: str, path: str, now: str) -> bool:
     return _save_projects(projects)
 
 
+def forget_project(project_id: str) -> bool:
+    """從清單移除一個專案（只移除清單上的這一項，不動那個專案的任何檔案與 PR 的長期狀態）。
+    下次在那個專案 review PR 時會再記進來。沒記過這個專案、或寫不進去時回傳 ``False``。"""
+    projects = load_projects()
+    kept = [project for project in projects if project["id"] != project_id]
+    if len(kept) == len(projects):
+        return False
+    return _save_projects(kept)
+
+
 def prerun_enabled(project_id: str) -> Optional[bool]:
     """排程預先分析時要不要包含這個專案；還沒記過這個專案時回傳 ``None``。"""
     for project in load_projects():
@@ -397,6 +489,27 @@ def set_prerun(project_id: str, enabled: bool) -> bool:
     for project in projects:
         if project["id"] == project_id:
             project["prerun"] = bool(enabled)
+            return _save_projects(projects)
+    return False
+
+
+def worktree_enabled(project_id: str) -> bool:
+    """準備這個專案的 PR 時要不要建立完整檔案（worktree）。沒記過的專案、認不出專案時是要（預設）。"""
+    for project in load_projects():
+        if project["id"] == project_id:
+            return bool(project["worktree"])
+    return True
+
+
+def set_worktree_enabled(project_id: str, enabled: bool) -> bool:
+    """這個專案要不要建立完整檔案；改成不建立之後，既有的 worktree 在下一次清理時移除。
+    沒記過這個專案、或寫不進去時回傳 ``False``。"""
+    if not isinstance(enabled, bool):
+        return False
+    projects = load_projects()
+    for project in projects:
+        if project["id"] == project_id:
+            project["worktree"] = enabled
             return _save_projects(projects)
     return False
 

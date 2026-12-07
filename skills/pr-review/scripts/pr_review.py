@@ -56,12 +56,13 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, NoReturn, Optional, Tuple
+from typing import Any, Dict, List, NoReturn, Optional, Set, Tuple
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPT_DIR.parent
@@ -88,7 +89,10 @@ from utils import (  # noqa: E402
     is_excluded_path,
 )
 
+import pr_cleanup as cleanup  # noqa: E402
 import pr_config as cfg  # noqa: E402
+import pr_schedule as sched  # noqa: E402
+from pr_ai_providers import get_provider as get_ai_provider  # noqa: E402
 import pr_state as rs  # noqa: E402
 from pr_analysis import fallback_groups, validate_analysis  # noqa: E402
 from pr_diff import parse_unified_diff, render_numbered_diff  # noqa: E402
@@ -486,9 +490,34 @@ def write_chunks(
 # --------------------------------------------------------------------------- worktree
 
 
+def _already_fetched(repo: Path, prefix: str, head_sha: str) -> bool:
+    """抓取失敗時，這台電腦是不是已經有這個 PR 現在的那一版：私有 ref 的 head 等於 Gitea 說的 head，目標分支的 ref 也在。
+    讀不到 Gitea（不知道現在是哪一版）時一律當成沒有，免得拿舊的那一版來分析。"""
+    if not head_sha:
+        return False
+    head = _run_git(repo, ["rev-parse", "--verify", "--quiet", f"{prefix}/head^{{commit}}"])
+    base = _run_git(repo, ["rev-parse", "--verify", "--quiet", f"{prefix}/base^{{commit}}"])
+    return head.returncode == 0 and base.returncode == 0 and head.stdout.decode().strip() == head_sha
+
+
+def _ensure_ref(repo: Path, ref: str, sha: str) -> None:
+    """讓 ``ref`` 指到 ``sha``；已經是了就不寫（沙盒裡不能寫 .git 時，排程先在外面寫好的就不會讓這一步失敗）。"""
+    current = _run_git(repo, ["rev-parse", "--verify", "--quiet", ref])
+    if current.returncode == 0 and current.stdout.decode().strip() == sha:
+        return
+    git(repo, "update-ref", ref, sha)
+
+
 def ensure_worktree(repo: Path, path: Path, sha: str) -> None:
-    """讓 ``path`` 成為停在 ``sha`` 的 detached worktree（唯讀用途，會捨棄裡面的任何修改）。"""
+    """讓 ``path`` 成為停在 ``sha`` 的 detached worktree（唯讀用途，會捨棄裡面的任何修改）。
+
+    已經停在 ``sha``、裡面也沒有改動時什麼都不做：不用寫 git 的資料夾（排程的工具在沙盒裡跑時寫不了）。
+    """
     if (path / ".git").exists():
+        here = _run_git(path, ["rev-parse", "HEAD"])
+        clean = _run_git(path, ["status", "--porcelain", "--untracked-files=no"])
+        if here.returncode == 0 and here.stdout.decode().strip() == sha and clean.returncode == 0 and not clean.stdout.strip():
+            return
         try:
             git(path, "checkout", "--detach", "--force", "--quiet", sha)
             return
@@ -499,6 +528,128 @@ def ensure_worktree(repo: Path, path: Path, sha: str) -> None:
         shutil.rmtree(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     git(repo, "worktree", "add", "--detach", "--quiet", str(path), sha)
+
+
+def worktrees_allowed(repo: Path) -> bool:
+    """這個專案準備 PR 時要不要建立完整檔案（worktree）。認不出專案時照預設（要）。"""
+    try:
+        return cfg.worktree_enabled(project_identity(repo))
+    except GitError:
+        return True
+
+
+# 問 AI 時重建 worktree：同一個服務裡的兩個提問不能同時建同一個；建不起來的（例如 commit 不在了）記住，不每次都重試
+_RESTORE_LOCK = threading.Lock()
+_RESTORE_FAILED: Set[Tuple[str, str]] = set()
+
+
+def restore_worktree(repo: Path, context: Dict[str, Any]) -> Optional[Path]:
+    """被自動清理移除的 worktree 在需要時重建，回傳它的路徑；不建立完整檔案的專案、或建不起來時回傳 None。
+
+    每一輪的 head commit 有私有 ref 留住（``refs/forge/pr-review/…/r<N>``），所以不用連網。已經有 worktree 時不動它
+    （停在別的 commit 代表分頁開著的期間又準備了新的一輪，由 ``prepare`` 負責）。
+    """
+    worktree = Path(context["_dir"]) / "worktree"
+    if worktree.is_dir():
+        return worktree
+    if not worktrees_allowed(repo):
+        return None
+    record = rs.find_round(rs.load_state(Path(context["state_dir"])), int(context["round"])) or {}
+    head = str(record.get("head_sha") or "")
+    with _RESTORE_LOCK:
+        if worktree.is_dir():
+            return worktree
+        if not head or (str(worktree), head) in _RESTORE_FAILED or not commit_exists(repo, head):
+            return None
+        try:
+            ensure_worktree(repo, worktree, head)
+        except GitError:
+            _RESTORE_FAILED.add((str(worktree), head))
+            return None
+    return worktree
+
+
+def _serving(entry: cleanup.Entry) -> bool:
+    """這個 PR 的 review 服務還在跑（頁面可能開著）：清理時不能動它。"""
+    return bool(entry.state_dir) and _running_server(Path(entry.state_dir), entry.number) is not None
+
+
+def auto_cleanup(repo: Path, protected: Optional[Set[Tuple[str, int]]] = None, *, force: bool = False) -> Optional[Dict[str, Any]]:
+    """在這個專案順手清一次暫存（規則見 ``pr_cleanup``；設定關掉自動清理時不做，``force`` 例外）。
+
+    ``protected`` 是這次一定不能動的 PR（``(來源的專案鍵, 編號)``）。清理是順手的事：出了任何錯都不影響主要的工作，回傳 None。
+    """
+    try:
+        return cleanup.run(
+            repo, cfg.load_cleanup_settings(), worktrees_allowed=worktrees_allowed(repo),
+            protected_numbers=set(protected or ()), is_serving=_serving, force=force,
+        )
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def project_rows() -> List[Dict[str, Any]]:
+    """用過的每個專案：``[{"id", "name", "path"}]``，``name`` 是第一個來源的 ``owner/repo``，認不出時用資料夾名稱。
+    設定的「每個專案問哪一家」用；只讀 git 的設定，不連網。"""
+    rows: List[Dict[str, Any]] = []
+    for project in cfg.load_projects():
+        folder = _project_folder(project)
+        name = folder.name
+        try:
+            remotes = distinct_remotes(Path(git(folder, "rev-parse", "--show-toplevel").strip())) if folder.is_dir() else []
+            if remotes:
+                name = f"{remotes[0].owner}/{remotes[0].repo}"
+        except (GitError, OSError):
+            pass
+        rows.append({"id": project["id"], "name": name, "path": str(folder)})
+    return rows
+
+
+def storage_status(repo: Path, measure: bool = True) -> Dict[str, Any]:
+    """這個專案的暫存現在的樣子：每個 PR 佔多少、多久沒開、照目前的規則會怎麼處理（設定的「暫存空間」與 ``storage`` 指令用）。
+
+    ``measure`` 為 False 時不量大小（量大小要走過整個 worktree，大的專案要一兩秒）。不動任何檔、不連網。
+    """
+    settings = cfg.load_cleanup_settings()
+    allowed = worktrees_allowed(repo)
+    now = time.time()
+    entries = cleanup.scan(repo)
+    reasons: Dict[str, str] = {}
+
+    def protected(entry: cleanup.Entry) -> bool:
+        if now - entry.prepared_at < cleanup.RECENT_SECONDS:
+            reasons[str(entry.art)] = "recent"
+        elif _serving(entry):
+            reasons[str(entry.art)] = "serving"
+        return str(entry.art) in reasons
+
+    planned = {str(item["entry"].art): item for item in cleanup.plan(
+        entries, settings, now=now, worktrees_allowed=allowed, protected=protected,
+    )}
+    rows: List[Dict[str, Any]] = []
+    total = would_free = 0
+    for entry in entries:
+        state = rs.load_state(Path(entry.state_dir)) if entry.state_dir else {}
+        size, worktree_size = cleanup.entry_sizes(entry) if measure else (None, None)
+        item = planned.get(str(entry.art))
+        if measure and item:
+            would_free += (size if item["action"] == "all" else worktree_size) or 0
+        total += size or 0
+        rows.append({
+            "number": entry.number, "remote": state.get("remote") or "",
+            "repo": f"{state.get('owner', '')}/{state.get('repo', '')}" if state.get("owner") else "",
+            "title": state.get("title") or "", "pr_state": state.get("pr_state") or "",
+            "used_at": cleanup._iso(entry.used_at), "closed_at": cleanup._iso(entry.closed_at) if entry.closed_at else None,
+            "worktree": entry.worktree is not None, "bytes": size, "worktree_bytes": worktree_size,
+            "action": item["action"] if item else None, "reason": item["reason"] if item else None,
+            "protected": reasons.get(str(entry.art)),
+        })
+    rows.sort(key=lambda row: row["used_at"], reverse=True)
+    return {
+        "settings": settings, "worktree": allowed, "pulls": rows, "measured": measure,
+        "total_bytes": total if measure else None, "would_free_bytes": would_free if measure else None,
+        "worktrees": sum(1 for row in rows if row["worktree"]),
+    }
 
 
 # --------------------------------------------------------------------------- context
@@ -820,7 +971,9 @@ def cmd_prepare(args: argparse.Namespace) -> None:
     """抓 PR、整理 diff，並開始或沿用一輪 review。"""
     repo = repo_root()
     resolved = resolve_pr(repo, args.pr, args.remote, probe=True, api=not args.no_api)
-    remember_project(repo)  # 在這個專案 review 過，排程預先分析時就會包含它（使用者可以關掉）
+    project_id = remember_project(repo)  # 在這個專案 review 過，排程預先分析時就會包含它（使用者可以關掉）
+    # 這個專案設成「不建立完整檔案」：不建 worktree，AI 審查改用 git show 逐檔讀（SKILL.md 要 Claude 在回報裡說一句）
+    full_files = cfg.worktree_enabled(project_id) if project_id else True
     pr: PrRef = resolved["pr"]
     remote: RemoteInfo = resolved["remote"]
     owner = pr.owner or remote.owner
@@ -870,7 +1023,11 @@ def cmd_prepare(args: argparse.Namespace) -> None:
             f"+refs/heads/{base_ref}:{prefix}/base",
         )
     except GitError as exc:
-        fail(f"抓不到 PR #{pr.number} 或目標分支 {base_ref}。{exc}", notes=notes)
+        if not _already_fetched(repo, prefix, (meta or {}).get("head_sha") or ""):
+            fail(f"抓不到 PR #{pr.number} 或目標分支 {base_ref}。{exc}", notes=notes)
+        # 排程在背景執行時，有些工具的沙盒不讓寫 .git（例如 Codex）：schedule-run 已經在沙盒外面抓好了，
+        # 本機的就是 Gitea 上現在的那一版，照常往下做
+        notes.append(f"這次沒辦法寫入 git 的資料夾，沿用這台電腦已經抓好的 PR #{pr.number}（和 Gitea 上的是同一版）。")
 
     head_sha = git(repo, "rev-parse", f"{prefix}/head").strip()
     base_sha = git(repo, "rev-parse", f"{prefix}/base").strip()
@@ -906,20 +1063,26 @@ def cmd_prepare(args: argparse.Namespace) -> None:
     if args.fresh:
         record["analysis"] = None
     round_no = int(record["round"])
-    git(repo, "update-ref", f"{prefix}/r{round_no}", head_sha)
+    _ensure_ref(repo, f"{prefix}/r{round_no}", head_sha)
 
     art = artifacts_dir(repo, pr.number, key)
     round_dir = art / f"r{round_no}"
     round_dir.mkdir(parents=True, exist_ok=True)
 
     worktree: Optional[Path] = None
-    if not args.no_worktree:
+    if not args.no_worktree and full_files:
         worktree = art / "worktree"
         try:
             ensure_worktree(repo, worktree, head_sha)
         except GitError as exc:
             notes.append(f"建立 worktree 失敗，改用 git show 讀取檔案（{exc}）。")
             worktree = None
+    elif not full_files and (art / "worktree").exists():
+        # 改成不建立之前留下的 worktree：這一個 PR 現在就不用了（其他 PR 的由清理移除）
+        cleanup.remove_worktree(repo, art / "worktree")
+    cleanup.touch(art, prepared=True)
+    if meta:
+        cleanup.mark_state(art, closed=bool(meta["merged"]) or bool(meta["state"] and meta["state"] != "open"))
 
     entries = build_file_entries(repo, merge_base, head_sha)
     if not entries:
@@ -1033,6 +1196,9 @@ def cmd_prepare(args: argparse.Namespace) -> None:
     counts = {"new": 0, "changed": 0, "unchanged": 0}
     for value in comparison["per_file"].values():
         counts[value] += 1
+    # 順手清一次這個專案的暫存（這個 PR 剛準備好，不會被清）；有清才有值，SKILL.md 要 Claude 用一句話說
+    cleaned = auto_cleanup(repo, {(key, pr.number)})
+    schedule_repair()
 
     emit(
         {
@@ -1065,6 +1231,10 @@ def cmd_prepare(args: argparse.Namespace) -> None:
                 ),
                 "state_dir": str(state_dir),
             },
+            # 這個專案設成不建立完整檔案（paths.worktree 一定是 null）
+            "worktree_off": not full_files,
+            "cleanup": cleaned,
+            "schedule_on": schedule_on(),
             "notes": notes,
         }
     )
@@ -1139,6 +1309,7 @@ def ask_inputs(repo: Path, context: Dict[str, Any]) -> Dict[str, Any]:
     """「問 AI」整理附件要的原料：這一輪的 diff、驗證過的分析（含分組）、PR 的標題與描述、PR head 版本的 worktree。
 
     worktree 停在別的 commit（例如準備新一輪時被移動了）就不用它，只附 diff，不會把別一版的內容當成這一版送出。
+    worktree 被自動清理移除了就先重建（不用連網）；專案設成「不建立完整檔案」時不用 worktree，只附 diff。
     """
     number, round_no = int(context["number"]), int(context["round"])
     state_dir = Path(context["state_dir"])
@@ -1147,10 +1318,10 @@ def ask_inputs(repo: Path, context: Dict[str, Any]) -> Dict[str, Any]:
     round_dir = Path(context["_dir"]) / f"r{round_no}"
     diff = rs.read_json(round_dir / "diff.json")
     analysis = rs.read_json(rs.round_analysis_path(state_dir, round_no)) if record.get("analysis") else None
-    worktree: Optional[Path] = Path(context["_dir"]) / "worktree"
+    worktree: Optional[Path] = restore_worktree(repo, context) if worktrees_allowed(repo) else None
     head = record.get("head_sha") or ""
     try:
-        at = git(worktree, "rev-parse", "HEAD").strip() if worktree.is_dir() else ""
+        at = git(worktree, "rev-parse", "HEAD").strip() if worktree is not None and worktree.is_dir() else ""
     except GitError:
         at = ""
     if not head or at != head:
@@ -1246,6 +1417,8 @@ def build_page_data(repo: Path, context: Dict[str, Any]) -> Dict[str, Any]:
             else None
         ),
         "warnings": warnings,
+        # 專案設成「不建立完整檔案」時是 False：頁面最上方固定一行說明代價
+        "full_files": worktrees_allowed(repo),
         "live": None,
     }
 
@@ -1389,8 +1562,18 @@ def _serve_foreground(repo: Path, number: int, state_dir: Path, idle_seconds: fl
             "ssh": remote.web_base_guessed,
         }
 
+    def art_dir() -> Optional[Path]:
+        context = locate_context(repo, number, project_key)
+        return Path(context["_dir"]) if context else None
+
     def remember(meta: Dict[str, Any]) -> None:
-        """prepare 當時讀不到 API 的話，連上之後把標題、作者等補進長期狀態，重新整理頁面就看得到。"""
+        """prepare 當時讀不到 API 的話，連上之後把標題、作者等補進長期狀態，重新整理頁面就看得到。
+
+        也記下 PR 現在開著還是已經合併／關閉（暫存清理用：知道已經關了之後過幾天才清）。
+        """
+        art = art_dir()
+        if art is not None:
+            cleanup.mark_state(art, closed=bool(meta.get("merged")) or bool(meta.get("state") and meta.get("state") != "open"))
         state = rs.load_state(state_dir)
         latest = {
             "title": meta.get("title"), "author": meta.get("author"), "url": meta.get("url"),
@@ -1406,10 +1589,30 @@ def _serve_foreground(repo: Path, number: int, state_dir: Path, idle_seconds: fl
         context = locate_context(repo, number, project_key)
         return _without_exit(lambda: ask_inputs(repo, context)) if context else None
 
+    def used() -> None:
+        """頁面有請求：記下最後使用時間（服務一小時最多呼叫一次），清理才知道這個 PR 多久沒開。"""
+        art = art_dir()
+        if art is not None:
+            cleanup.touch(art)
+
+    def storage(action: str) -> Dict[str, Any]:
+        """設定的「暫存空間」：``status`` 看現在佔多少、會怎麼處理；``clean`` 現在照規則清一次（這個服務的 PR 不動）。"""
+        if action == "clean":
+            report = auto_cleanup(repo, {(project_key, number)}, force=True)
+            return {"cleanup": report, **storage_status(repo)}
+        return storage_status(repo)
+
+    project_id = remember_project(repo)
+
+    def schedule(action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """設定的「排程預先分析」：看狀態、改設定、現在試跑一次、改專案清單（見 :func:`schedule_action`）。"""
+        return schedule_action(action, payload, project_id)
+
     service = ReviewService(
         number=number, state_dir=state_dir, page_data=page_data, target=target,
         render=lambda data: _without_exit(lambda: render_page(data)), remember=remember,
-        project_id=remember_project(repo), ask_inputs=inputs,
+        project_id=project_id, ask_inputs=inputs, on_use=used, storage=storage, projects=project_rows,
+        schedule=schedule,
     )
     server, key = make_server(service, 0, idle_seconds, code_version())
 
@@ -1483,9 +1686,14 @@ def cmd_serve(args: argparse.Namespace) -> None:
         opener = "open" if sys.platform == "darwin" else "xdg-open"
         if shutil.which(opener):
             opened = subprocess.run([opener, entry], check=False).returncode == 0
+    # 頁面先開，再做不急的事：記下使用時間、重建被清掉的 worktree（問 AI 要用）、順手清一次這個專案的暫存
+    cleanup.touch(Path(context["_dir"]))
+    restore_worktree(repo, context)
+    cleaned = auto_cleanup(repo, {(str(context["project_key"]), number)})
+    schedule_repair()
     result: Dict[str, Any] = {
         "ok": True, "url": url, "opened": opened, "reused": reused, "restarted": restarted,
-        "round": int(context["round"]),
+        "round": int(context["round"]), "cleanup": cleaned, "schedule_on": schedule_on(),
     }
     if not opened:
         result["open_url"] = entry
@@ -1606,8 +1814,8 @@ def _collect_pending(
     ``(先後, 這一版試過了沒, 越新越前面, 第幾個來源, 編號越大越前面)``，「這個 PR 是誰」是來源加編號
     （兩個專案資料夾是同一個 repo 時用來認出同一個 PR）。上限不在這裡套用，交給 :func:`_prerun_order`。
 
-    只發唯讀的 API 請求；這個 repo 認不出來源時丟出 :class:`PrSourceError`，不直接結束，
-    讓 :func:`cmd_prerun_plan` 可以記下原因、繼續下一個專案。
+    只發唯讀的 API 請求，不抓 PR；唯一會寫的是暫存資料夾裡的 ``usage.json``（哪些 PR 已經關了，給暫存清理用）。
+    這個 repo 認不出來源時丟出 :class:`PrSourceError`，不直接結束，讓 :func:`cmd_prerun_plan` 可以記下原因、繼續下一個專案。
     """
     if preferred:
         remotes = [select_remote(PrRef(number=0), list_remotes(repo), preferred)]
@@ -1639,6 +1847,8 @@ def _collect_pending(
         source.update(connected=True, user=user, open_pulls=len(pulls))
 
         key = rs.project_key(remote.host, remote.owner, remote.repo)
+        # 清單讀成功了：本機有暫存、卻不在開著的清單上的 PR 已經合併或關了，記下第一次知道的時間（暫存清理用）
+        cleanup.mark_open_list(repo, key, [item["number"] for item in pulls])
         team_requests = _team_requests(access, remote, user, pulls, notes)
         drafts_unknown = False
         for item in pulls:
@@ -1741,7 +1951,7 @@ def _prerun_order(
 def cmd_pending(args: argparse.Namespace) -> None:
     """列出等我 review 的 PR，以及每一個目前需不需要分析。專案有不只一個來源時，每個來源都列。
 
-    只發唯讀的 API 請求，不抓 PR、不寫任何檔。預設列出「請我 review 的」（包含透過團隊請的）與
+    只發唯讀的 API 請求，不抓 PR；只會記下哪些 PR 已經關了（暫存清理用）。預設列出「請我 review 的」（包含透過團隊請的）與
     「我 review 過、還開著的」；``--all`` 再加上其他人開的所有 PR。自己開的 PR 只有在自己 review 過時才會列出來。
 
     ``--prerun`` 套用使用者存的設定，``todo`` 就是只看這個專案時這一次要分析的清單：
@@ -1800,8 +2010,13 @@ def cmd_prerun_plan(args: argparse.Namespace) -> None:
     同樣的專案清單、設定與 PR 清單一定得到同樣的 ``todo``。
 
     某個專案的資料夾不在、不是 repo、或沒有一個來源連得上時，記下原因、繼續下一個，它不佔名額。
-    只發唯讀的 API 請求，不抓 PR、不寫任何檔。
+    只發唯讀的 API 請求，不抓 PR。排好之後順手清一次所有專案的暫存（這一次要分析的 PR 不動），結果在 ``cleanup``。
     """
+    emit(_plan_prerun()[0])
+
+
+def _plan_prerun() -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """``prerun-plan`` 的計算（``schedule-run`` 也用）：回傳 ``(輸出, 這一次要分析的每個 PR 的長期狀態資料夾與顯示用的資料)``。"""
     settings = cfg.load_prerun_settings()
     projects: List[Dict[str, Any]] = []
     notes: List[str] = []
@@ -1851,18 +2066,49 @@ def cmd_prerun_plan(args: argparse.Namespace) -> None:
         notes.append(
             f"所有專案加起來有 {over} 個 PR 超過排程一次最多 {limit} 個的上限，這次沒跑；下次照同樣的先後會輪到。"
         )
-    emit(
+    payload = {
+        "ok": True,
+        "prerun": {"other_drafts": settings["other_drafts"], "limit": limit},
+        "cleanup": _cleanup_all_projects(taken),
+        "projects": projects,
+        "todo": [
+            {"name": listed["name"], "path": listed["path"], "remote": row["remote"], "number": row["number"]}
+            for _, _, row, listed in taken
+        ],
+        "notes": notes,
+    }
+    details = [
         {
-            "ok": True,
-            "prerun": {"other_drafts": settings["other_drafts"], "limit": limit},
-            "projects": projects,
-            "todo": [
-                {"name": listed["name"], "path": listed["path"], "remote": row["remote"], "number": row["number"]}
-                for _, _, row, listed in taken
-            ],
-            "notes": notes,
+            "name": listed["name"], "path": listed["path"], "number": int(row["number"]), "title": row.get("title") or "",
+            "url": row.get("url") or "",
+            "state_dir": str(rs.pr_state_dir(identity.rsplit("/pr-", 1)[0], int(row["number"]))),
         }
-    )
+        for _, identity, row, listed in taken
+    ]
+    return payload, details
+
+
+def _cleanup_all_projects(taken: List[Tuple[Tuple[Any, ...], str, Dict[str, Any], Any]]) -> Optional[Dict[str, Any]]:
+    """排程預跑時順手清所有用過的專案的暫存（包含沒開預先分析的）；這一次要分析的 PR 不動。沒有清任何東西時回傳 None。"""
+    protected: Dict[str, Set[Tuple[str, int]]] = {}
+    for _, identity, row, listed in taken:
+        key = identity.rsplit("/pr-", 1)[0]
+        protected.setdefault(str(Path(listed["path"]).resolve()), set()).add((key, int(row["number"])))
+    reports = []
+    seen: Set[str] = set()
+    for project in cfg.load_projects():
+        folder = _project_folder(project)
+        if not folder.is_dir():
+            continue
+        try:
+            repo = Path(git(folder, "rev-parse", "--show-toplevel").strip())
+        except GitError:
+            continue
+        if str(repo) in seen:
+            continue
+        seen.add(str(repo))
+        reports.append(auto_cleanup(repo, protected.get(str(folder.resolve()), set()) | protected.get(str(repo.resolve()), set())))
+    return cleanup.merge_reports(reports)
 
 
 def _project_folder(project: Dict[str, Any]) -> Path:
@@ -2031,6 +2277,404 @@ def cmd_prerun(args: argparse.Namespace) -> None:
     if pull is not None:
         result["pull"] = pull
     emit(result)
+
+
+# --------------------------------------------------------------------------- 排程（pr-review 自己掛的系統排程）
+
+
+def _schedule_script() -> str:
+    return str(Path(__file__).resolve())
+
+
+def _schedule_log_path() -> Path:
+    """系統排程自己的輸出（schedule-run 啟動失敗時看這裡；每一次執行的完整輸出另外存）。"""
+    return sched.schedule_dir(rs.data_root()) / "launchd.log"
+
+
+def _schedule_path_env() -> str:
+    """系統排程的 PATH：現在的 PATH，加上現在找得到的那幾個工具所在的資料夾與常見的安裝位置。
+
+    launchd 給的 PATH 只有系統的幾個資料夾，裝在 Homebrew、家目錄的工具會找不到（需求來源：交接規格第 6 節「背景執行的環境很乾淨」）。
+    每個資料夾另外記下解析過連結的實際位置：node 版本管理工具（例如 fnm）給每個終端機一個暫時的資料夾，
+    終端機關掉就不見，用 npm 裝的工具與 node 本身得從實際的位置找。
+    """
+    parts: List[str] = []
+
+    def add(folder: str) -> None:
+        parts.append(folder)
+        try:
+            real = str(Path(folder).resolve())
+        except OSError:
+            return
+        if real != folder:
+            parts.append(real)
+
+    for part in os.environ.get("PATH", "").split(os.pathsep):
+        if part:
+            add(part)
+    for name in [runner.command for runner in sched.all_runners()] + ["node", "git"]:
+        found = shutil.which(name)
+        if found:
+            add(str(Path(found).parent))
+    for extra in ("/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin"):
+        add(extra)
+    return os.pathsep.join(dict.fromkeys(parts))
+
+
+def _sync_system_schedule(settings: Dict[str, Any]) -> Dict[str, Any]:
+    """讓系統排程和設定一致：開著（而且有星期與時間）就照設定寫好並載入，關著就拆掉。只有不一致時才動。"""
+    if not sched.supported():
+        return {"ok": True, "message": ""}
+    active = bool(settings["enabled"] and sched.slots(settings))
+    if active:
+        if not sched.needs_repair(settings, sys.executable, _schedule_script()):
+            return {"ok": True, "message": ""}
+        ok, message = sched.install(settings, sys.executable, _schedule_script(), _schedule_log_path(), _schedule_path_env())
+    elif sched.read_plist() is not None:
+        ok, message = sched.uninstall()
+    else:
+        ok, message = True, ""
+    return {"ok": ok, "message": message}
+
+
+def schedule_on() -> bool:
+    """設定頁的排程開著嗎（``prepare``／``serve`` 的輸出帶著它：開著時，環境裡同名的桌面版排程要停用，免得跑兩次）。"""
+    try:
+        return bool(sched.supported() and cfg.load_schedule_settings()["enabled"])
+    except Exception:  # noqa: BLE001 - 讀不到設定就當成沒開
+        return False
+
+
+def schedule_repair() -> None:
+    """``prepare``、``serve`` 時順手檢查：排程開著，系統排程卻不在、或指到的路徑與時間不對（例如 plugin 換了安裝位置），就重寫。
+
+    排程關著時不動（關掉只在使用者改設定時做）：同一台電腦上用別的資料夾跑的 pr-review（例如測試）不會把真的排程拆掉。
+    失敗不影響 review 本身，設定頁會顯示「系統排程沒有設好」。
+    """
+    if not sched.supported():
+        return
+    try:
+        settings = cfg.load_schedule_settings()
+        if settings["enabled"] and sched.slots(settings) and sched.needs_repair(settings, sys.executable, _schedule_script()):
+            _sync_system_schedule(settings)
+    except Exception:  # noqa: BLE001 - 排程修不好只影響排程，不能讓 review 失敗
+        pass
+
+
+def _schedule_projects(current: str, history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """設定頁的「要預先分析哪些專案」：每個用過的專案，加上最近一次排程讀它時的結果（沒連上、資料夾不在…）。"""
+    last: Dict[str, Dict[str, Any]] = {}
+    for record in reversed(history):
+        for item in record.get("projects") or []:
+            if isinstance(item, dict) and isinstance(item.get("path"), str):
+                last.setdefault(item["path"], {"connected": bool(item.get("connected")), "message": str(item.get("message") or ""),
+                                               "at": record.get("at") or ""})
+    rows = []
+    for project in cfg.load_projects():
+        folder = _project_folder(project)
+        rows.append({
+            "id": project["id"], "name": folder.name, "path": str(folder), "prerun": project["prerun"],
+            "scope": project["scope"], "current": project["id"] == current, "exists": folder.is_dir(),
+            "last": last.get(str(folder)),
+        })
+    return rows
+
+
+def schedule_status(current: str = "", check_versions: bool = True) -> Dict[str, Any]:
+    """排程的現況：設定、每個工具裝了沒、下次執行、正在跑嗎、最近幾次、專案清單。只讀這台電腦，不連網、不花額度。"""
+    root = rs.data_root()
+    settings = cfg.load_schedule_settings()
+    history = sched.load_history(root)
+    upcoming = sched.next_run(settings) if settings["enabled"] else None
+    active = bool(settings["enabled"] and sched.slots(settings))
+    runners = []
+    for runner in sched.all_runners():
+        row = sched.runner_status(runner, check_version=check_versions)
+        provider = get_ai_provider(runner.provider)
+        row["efforts"] = list(provider.efforts) if provider else []
+        row["effort_self_downgrade"] = bool(provider and provider.effort_self_downgrade)
+        runners.append(row)
+    return {
+        "ok": True,
+        "supported": sched.supported(),
+        "settings": settings,
+        "runners": runners,
+        "next_run": upcoming.isoformat(timespec="minutes") if upcoming else None,
+        # 開著卻和系統排程對不上（launchctl 失敗、檔案被刪）：頁面顯示「系統排程沒有設好」與重新設定的按鈕
+        "installed": (not sched.needs_repair(settings, sys.executable, _schedule_script())) if active and sched.supported() else None,
+        "running": sched.running(root),
+        "history": list(reversed(history[-10:])),
+        "projects": _schedule_projects(current, history),
+        "max_times": sched.MAX_TIMES,
+        "timeout_minutes": int(sched.RUN_TIMEOUT // 60),
+    }
+
+
+def change_schedule(patch: Dict[str, Any]) -> Dict[str, Any]:
+    """改排程的設定（沒給的欄位不動），再讓系統排程跟著一致。換了工具而沒指定模型與 Effort 時，兩者回到工具的預設
+    （各工具的模型名稱不通用）。空的 ``patch`` 只重新設定系統排程（設定頁「重新設定」用）。"""
+    fields = {key: patch[key] for key in sched.DEFAULT_SETTINGS if key in patch}
+    current = cfg.load_schedule_settings()
+    if "runner" in fields and fields["runner"] != current["runner"]:
+        fields.setdefault("model", "")
+        fields.setdefault("effort", "")
+    if fields and not cfg.save_schedule_settings(**fields):
+        return {"ok": False, "message": "設定沒有存起來。"}
+    settings = cfg.load_schedule_settings()
+    if not fields:
+        # 重新設定：不管現在看起來一不一致，照設定重寫一次
+        if settings["enabled"] and sched.slots(settings) and sched.supported():
+            ok, message = sched.install(settings, sys.executable, _schedule_script(), _schedule_log_path(), _schedule_path_env())
+            return {"ok": ok, "message": message}
+    return _sync_system_schedule(settings)
+
+
+def _start_trial() -> Dict[str, Any]:
+    """「現在試跑一次」：在背景開一個 ``schedule-run --trigger manual``，等它開始跑（最多幾秒）就回來。"""
+    root = rs.data_root()
+    if sched.running(root):
+        return {"ok": False, "message": "已經在跑了，等這一次跑完。"}
+    folder = sched.schedule_dir(root)
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / "trial.log", "ab") as log:
+        child = subprocess.Popen(
+            [sys.executable, _schedule_script(), "schedule-run", "--trigger", "manual"],
+            cwd=str(folder), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+        )
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and child.poll() is None and not sched.running(root):
+        time.sleep(0.05)
+    return {"ok": True, "message": ""}
+
+
+def schedule_action(action: str, payload: Dict[str, Any], current: str = "") -> Dict[str, Any]:
+    """頁面的「排程預先分析」分頁呼叫的動作：``status``、``save``（改設定）、``run``（現在試跑一次）、
+    ``project``（某個專案要不要預先分析、它的範圍、從清單移除）。回傳 ``{"ok", "message", **schedule_status}``。"""
+    result: Dict[str, Any] = {"ok": True, "message": ""}
+    if action == "save":
+        result = change_schedule(payload)
+    elif action == "run":
+        result = _start_trial()
+    elif action == "project":
+        project_id = payload.get("id")
+        ok = isinstance(project_id, str) and any(item["id"] == project_id for item in cfg.load_projects())
+        if ok and payload.get("remove") is True:
+            ok = cfg.forget_project(project_id)
+        elif ok and "prerun" in payload:
+            ok = isinstance(payload["prerun"], bool) and cfg.set_prerun(project_id, payload["prerun"])
+        elif ok and "scope" in payload:
+            scope = payload["scope"]
+            ok = scope in (None, "inherit", *cfg.PRERUN_SCOPES) and cfg.set_project_scope(
+                project_id, None if scope in (None, "inherit") else scope
+            )
+        else:
+            ok = False
+        result = {"ok": ok, "message": "" if ok else "設定沒有存起來。"}
+    elif action != "status":
+        result = {"ok": False, "message": "不認得這個操作。"}
+    check = action == "status" and payload.get("versions") is not False
+    return {**schedule_status(current, check_versions=check), **result}
+
+
+def _analysis_marker(state_dir: Path) -> Tuple[int, bool]:
+    """一個 PR 最新的那一輪是第幾輪、有沒有分析好（用來比對工具跑之前與之後）。"""
+    last = rs.latest_round(rs.load_state(state_dir))
+    if not last:
+        return 0, False
+    number = int(last["round"])
+    return number, bool(last.get("analysis")) and rs.round_analysis_path(state_dir, number).exists()
+
+
+def _schedule_dirs(todo: List[Dict[str, Any]]) -> List[str]:
+    """背景工具要讀寫的資料夾：每個專案的資料夾、它的 repo 與 git 資料夾（抓 PR 寫 ref、建 worktree）、
+    pr-review 的長期狀態、skill 本身（讀 SKILL.md），以及審查時要讀的評分標準與檢查清單所在的 branch-diff-code-review
+    （2026-12-07 實跑時 Copilot 讀 scoring-rubric.md 被拒，只好改用別的項目評分）。
+    第一個是專案資料夾（工具的工作資料夾）；被別的包含的不重複列。"""
+    found: List[Path] = []
+    for item in todo:
+        folder = Path(item["path"])
+        found.append(folder)
+        for args in (["rev-parse", "--show-toplevel"], ["rev-parse", "--path-format=absolute", "--git-common-dir"]):
+            result = _run_git(folder, args)
+            if result.returncode == 0:
+                found.append(Path(result.stdout.decode("utf-8", errors="replace").strip()))
+    root = rs.data_root()
+    root.mkdir(parents=True, exist_ok=True)
+    found += [root, SKILL_DIR] + ([CODE_REVIEW_DIR] if CODE_REVIEW_DIR.is_dir() else [])
+    resolved = list(dict.fromkeys(path.resolve() for path in found))
+    kept = [path for path in resolved if not any(other != path and other in path.parents for other in resolved)]
+    return [str(path) for path in kept]
+
+
+def _prepare_outside(todo: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """叫工具之前，先在這裡（沒有沙盒）替每個 PR 跑一次 ``prepare``：抓 PR、記下這一輪、建 worktree 這些要寫 .git 的步驟先做好。
+
+    有些工具的沙盒一律不讓寫 .git（Codex 的 workspace-write：可寫的資料夾裡的 .git 一律唯讀），工具自己跑 ``prepare`` 時，
+    看到本機已經是 Gitea 上的那一版就照常往下做（``_already_fetched``）。失敗的記下原因，工具照樣會試一次並在清單上回報。
+    """
+    results = []
+    for item in todo:
+        command = [sys.executable, _schedule_script(), "--repo", item["path"], "prepare", str(item["number"]), "--remote", item["remote"]]
+        try:
+            done = subprocess.run(command, capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL, check=False)
+            payload = json.loads(done.stdout or "{}")
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            payload = {"ok": False, "error": str(exc)}
+        results.append({"number": item["number"], "ok": bool(payload.get("ok")),
+                        **({} if payload.get("ok") else {"error": str(payload.get("error") or "")[:500]})})
+    return results
+
+
+def _run_summary(record: Dict[str, Any]) -> str:
+    """一筆紀錄的白話（CLI 與 SKILL.md 的回報用；頁面自己排版）。"""
+    if record.get("ok"):
+        analyzed = record.get("analyzed") or []
+        if not record.get("todo"):
+            return "沒有要分析的 PR"
+        text = f"分析了 {len(analyzed)} 個" + ("：" + "、".join(f"#{item['number']}" for item in analyzed) if analyzed else "")
+        missing = len(record.get("todo") or []) - len(analyzed)
+        return text + (f"；{missing} 個沒有分析好" if missing > 0 else "")
+    return f"沒有完成：{record.get('message') or ''}"
+
+
+def run_schedule(trigger: str) -> Dict[str, Any]:
+    """排程執行一次：排出要分析的 PR，有要分析的才叫選的工具在背景照 SKILL.md 的「排程執行時」做，記一筆紀錄。
+
+    - 同一時間只跑一個：另一次還在跑時，排程的這一次記成「上一次還在跑，這次略過」；手動試跑不記
+    - 沒有要分析的 PR 時不叫工具（不花額度）
+    - 工具跑超過 :data:`pr_schedule.RUN_TIMEOUT` 就結束整組行程
+    - 比排定的時間晚很多才跑（電腦睡著錯過了）記成補跑
+    """
+    root = rs.data_root()
+    settings = cfg.load_schedule_settings()
+    if trigger == "schedule" and not settings["enabled"]:
+        return {"ok": True, "skipped": "disabled", "message": "排程關著，這次不跑。"}
+    runner = sched.get_runner(settings["runner"]) or sched.all_runners()[0]
+    started = datetime.now().astimezone()
+    record: Dict[str, Any] = {
+        "at": started.isoformat(timespec="seconds"), "trigger": trigger, "runner": runner.id, "runner_name": runner.name,
+        "model": settings["model"], "effort": settings["effort"],
+    }
+    missed = sched.is_catchup(settings, started.replace(tzinfo=None)) if trigger == "schedule" else None
+    if missed:
+        record["missed"] = missed.isoformat(timespec="minutes")
+    with sched.RunLock(root) as lock:
+        if not lock.acquired:
+            record.update(ok=False, cause="busy", message="上一次還在跑，這次略過。", next="")
+            if trigger == "schedule":
+                sched.add_history(root, record)
+            return record
+        sched.mark_running(root, {"pid": os.getpid(), "started_at": record["at"], "trigger": trigger, "runner": runner.name})
+        try:
+            _run_schedule_locked(runner, settings, record, root)
+        except Exception as exc:  # noqa: BLE001 - 沒人看著：意外也要記下來，不能默默結束
+            record.update(ok=False, cause="error", message=f"執行時出錯（{type(exc).__name__}：{exc}）。",
+                          next="按「現在試跑一次」再試；一直這樣請回報。")
+        finally:
+            sched.mark_running(root, None)
+    record["seconds"] = round((datetime.now().astimezone() - started).total_seconds())
+    record["summary"] = _run_summary(record)
+    sched.add_history(root, record)
+    return record
+
+
+def _run_schedule_locked(runner: sched.Runner, settings: Dict[str, Any], record: Dict[str, Any], root: Path) -> None:
+    try:
+        plan, details = _without_exit(_plan_prerun)
+    except (RuntimeError, GitError, PrSourceError) as exc:
+        record.update(ok=False, cause="plan_failed", message=f"排不出這一次要分析的 PR：{exc}", next="按「現在試跑一次」再試。")
+        return
+    record["projects"] = [
+        {"name": item["name"], "path": item["path"], "connected": item["connected"], "message": item["message"]}
+        for item in plan["projects"]
+    ]
+    record["todo"] = [{key: item[key] for key in ("name", "path", "number", "title", "url")} for item in details]
+    record["analyzed"] = []
+    if not details:
+        record["ok"] = True
+        if not plan["projects"]:
+            record["note"] = "還沒有要預先分析的專案：在專案裡 review 任何一個 PR，它就會記進來。"
+        return
+    executable = shutil.which(runner.command)
+    if not executable:
+        record.update(ok=False, cause="not_installed", message=f"找不到 {runner.command}。",
+                      next=f"確認 {runner.name} 裝好了；裝在別的位置時，打開一次 review 頁面讓排程重新記下 PATH。")
+        return
+    before = {item["state_dir"]: _analysis_marker(Path(item["state_dir"])) for item in details}
+    record["prepare"] = _prepare_outside(plan["todo"])
+    dirs = _schedule_dirs(details)
+    log_path = sched.schedule_dir(root) / "runs" / f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.log"
+    command = runner.command_line(executable, sched.prompt_text(SKILL_DIR), dirs[0], dirs, settings["model"], settings["effort"])
+    outcome = sched.execute(command, dirs[0], sched.run_env(runner), log_path, sched.RUN_TIMEOUT)
+    record["log"] = str(log_path)
+    for item in details:
+        after = _analysis_marker(Path(item["state_dir"]))
+        if after[1] and after != before[item["state_dir"]]:
+            record["analyzed"].append({key: item[key] for key in ("name", "number", "title", "url")})
+    if outcome.timed_out:
+        record.update(ok=False, cause="timeout", message=f"跑超過 {int(sched.RUN_TIMEOUT // 60)} 分鐘，已經停下來。",
+                      next="分析好的照樣可以開，剩下的下一次排程會接著跑；常常這樣的話，把「一次最多預先分析」調小。")
+    elif outcome.code != 0:
+        record.update(ok=False, **sched.explain_failure(runner, outcome.tail, outcome.code))
+    else:
+        record["ok"] = True
+
+
+def cmd_schedule_run(args: argparse.Namespace) -> None:
+    """系統排程到點時執行的就是這個（``--trigger schedule``）；頁面的「現在試跑一次」用 ``--trigger manual``。"""
+    record = run_schedule(args.trigger)
+    emit({key: value for key, value in record.items() if key != "projects"})
+
+
+def _parse_days(text: str) -> List[int]:
+    value = text.strip().lower()
+    if value in ("weekdays", "工作日"):
+        return [1, 2, 3, 4, 5]
+    if value in ("daily", "every", "每天"):
+        return list(sched.WEEKDAYS)
+    try:
+        days = sorted({int(part) for part in value.replace("，", ",").split(",") if part.strip()})
+    except ValueError:
+        days = []
+    if not days or any(day not in sched.WEEKDAYS for day in days):
+        fail("星期要填 weekdays（工作日）、daily（每天），或 1–7 用逗號分開（1 是星期一，7 是星期日）。", cause="bad_days")
+    return days
+
+
+def cmd_schedule(args: argparse.Namespace) -> None:
+    """看或改設定頁的排程：開關、星期、時間、用哪個工具跑、模型、Effort。改了之後系統排程（macOS）跟著更新。"""
+    patch: Dict[str, Any] = {}
+    if args.state:
+        patch["enabled"] = args.state == "on"
+    if args.days:
+        patch["days"] = _parse_days(args.days)
+    if args.times:
+        times = sorted({part.strip() for part in args.times.replace("，", ",").split(",") if part.strip()})
+        if not sched.validate_change("times", times) or not times:
+            fail(f"時間要填 HH:MM（24 小時制），多個用逗號分開，最多 {sched.MAX_TIMES} 個。", cause="bad_times")
+        patch["times"] = times
+    if args.runner:
+        patch["runner"] = args.runner
+    if args.model is not None:
+        patch["model"] = "" if args.model in ("default", "") else args.model
+    if args.effort is not None:
+        patch["effort"] = "" if args.effort in ("default", "") else args.effort
+    for key in ("model", "effort"):
+        if key in patch and not sched.validate_change(key, patch[key]):
+            fail("模型或 Effort 的格式不對。", cause="bad_value")
+    if patch.get("enabled") and not sched.supported():
+        fail("這台電腦還不能從 pr-review 設定排程（目前只支援 macOS）。請用自己的排程工具在設定的時間執行 /pr-review prerun。",
+             cause="unsupported")
+    result = change_schedule(patch) if patch else {"ok": True, "message": ""}
+    status = schedule_status(_project_id_or_empty(start_dir()) if start_dir().is_dir() else "", check_versions=False)
+    status["recent"] = [
+        {"at": item.get("at"), "trigger": item.get("trigger"), "summary": item.get("summary") or _run_summary(item)}
+        for item in status.pop("history")
+    ]
+    status.pop("projects", None)
+    if not result["ok"]:
+        fail(result["message"] or "設定沒有存起來。", **status)
+    emit({**status, "ok": True})
 
 
 def cmd_doctor(args: argparse.Namespace) -> None:
@@ -2294,6 +2938,45 @@ def cmd_cleanup(args: argparse.Namespace) -> None:
     emit({"ok": True, "removed": removed, "purged": bool(args.purge)})
 
 
+def _parse_choice(text: str, choices: Tuple[int, ...], label: str) -> Optional[int]:
+    """``none`` 是「不自動清」／「不限」，其餘要是列出的數字之一。"""
+    if text.strip().lower() == "none":
+        return None
+    try:
+        value = int(text)
+    except ValueError:
+        value = -1
+    if value not in choices:
+        fail(f"{label}只能是 {'、'.join(str(choice) for choice in choices)} 或 none。")
+    return value
+
+
+def cmd_storage(args: argparse.Namespace) -> None:
+    """這個專案的暫存（worktree、chunks、頁面）佔多少、會怎麼清理；也可以現在清一次、改清理的設定、改這個專案建不建立完整檔案。
+
+    不連網。清理只動 ``<repo>/.ai-artifacts/pr-review/`` 裡面的東西，長期狀態（輪次、分析、待送出的留言、問答）不碰。
+    """
+    repo = repo_root()
+    changes: Dict[str, Any] = {}
+    if args.auto:
+        changes["auto"] = args.auto == "on"
+    if args.closed_days:
+        changes["closed_days"] = _parse_choice(args.closed_days, cfg.CLEANUP_CLOSED_DAYS, "已合併或關閉的 PR 保留的天數")
+    if args.idle_days:
+        changes["idle_days"] = _parse_choice(args.idle_days, cfg.CLEANUP_IDLE_DAYS, "幾天沒開就移除完整檔案")
+    if args.max_worktrees:
+        changes["max_worktrees"] = _parse_choice(args.max_worktrees, cfg.CLEANUP_MAX_WORKTREES, "最多保留幾個 PR 的完整檔案")
+    if changes and not cfg.save_cleanup_settings(**changes):
+        fail("設定沒有存起來。")
+    if args.worktree:
+        project_id = remember_project(repo)
+        if not project_id or not cfg.set_worktree_enabled(project_id, args.worktree == "on"):
+            fail("這個專案的設定沒有存起來。")
+    cleaned = auto_cleanup(repo, force=True) if args.clean else None
+    status = storage_status(repo, measure=not args.no_size)
+    emit({"ok": True, "project": {"name": repo.name, "path": str(repo)}, "cleanup": cleaned, **status})
+
+
 # --------------------------------------------------------------------------- main
 
 
@@ -2403,11 +3086,44 @@ def build_parser() -> argparse.ArgumentParser:
     )
     prerun_plan.set_defaults(func=cmd_prerun_plan)
 
-    cleanup = sub.add_parser("cleanup", help="移除 worktree 與暫存。")
-    cleanup.add_argument("pr", help="PR 編號或 PR 網址。")
-    cleanup.add_argument("--purge", action="store_true", help="連長期狀態與私有 ref 一起刪除（無法復原）。")
-    cleanup.add_argument("--remote", help=same_number)
-    cleanup.set_defaults(func=cmd_cleanup)
+    schedule = sub.add_parser("schedule", help="看或改設定頁的排程（macOS）：開關、星期、時間、用哪個工具跑、模型、Effort。")
+    schedule.add_argument("state", nargs="?", choices=("on", "off"), help="on 開啟排程、off 關掉（其他設定留著）。")
+    schedule.add_argument("--days", help="weekdays（工作日）、daily（每天），或 1–7 用逗號分開（1 是星期一）。")
+    schedule.add_argument("--times", help="HH:MM，多個用逗號分開，例如 08:30,13:30。")
+    schedule.add_argument("--runner", choices=[runner.id for runner in sched.all_runners()], help="用哪個工具在背景跑。")
+    schedule.add_argument("--model", help="模型名稱；default 是工具的預設。")
+    schedule.add_argument("--effort", help="Effort 的級別；default 是照預設。")
+    schedule.set_defaults(func=cmd_schedule)
+
+    schedule_run = sub.add_parser("schedule-run", help="系統排程到點時執行：排出要分析的 PR，叫設定的工具在背景跑，記一筆紀錄。")
+    schedule_run.add_argument("--trigger", choices=("schedule", "manual"), default="manual",
+                              help="schedule 是系統排程叫的（排程關著時不跑）；manual 是試跑。")
+    schedule_run.set_defaults(func=cmd_schedule_run)
+
+    storage = sub.add_parser("storage", help="看這個專案的暫存佔多少、會怎麼清理；也可以現在清一次或改設定。")
+    storage.add_argument("--clean", action="store_true", help="現在照規則清一次（設定關掉自動清理時也會清）。")
+    storage.add_argument("--auto", choices=("on", "off"), help="準備 PR、開頁面、排程預跑時要不要順手清（所有專案）。")
+    storage.add_argument(
+        "--closed-days", metavar="N|none",
+        help=f"已合併或關閉的 PR，知道之後幾天移除整份暫存（{'、'.join(map(str, cfg.CLEANUP_CLOSED_DAYS))}；none 不自動清）。",
+    )
+    storage.add_argument(
+        "--idle-days", metavar="N|none",
+        help=f"還開著的 PR 幾天沒開就移除完整檔案（{'、'.join(map(str, cfg.CLEANUP_IDLE_DAYS))}；none 不自動清）。",
+    )
+    storage.add_argument(
+        "--max-worktrees", metavar="N|none",
+        help=f"一個專案最多保留幾個 PR 的完整檔案（{'、'.join(map(str, cfg.CLEANUP_MAX_WORKTREES))}；none 不限）。",
+    )
+    storage.add_argument("--worktree", choices=("on", "off"), help="這個專案準備 PR 時要不要建立完整檔案（off 有代價，見 SKILL.md）。")
+    storage.add_argument("--no-size", action="store_true", help="不量大小（大的專案量一次要一兩秒）。")
+    storage.set_defaults(func=cmd_storage)
+
+    cleanup_cmd = sub.add_parser("cleanup", help="移除一個 PR 的 worktree 與暫存。")
+    cleanup_cmd.add_argument("pr", help="PR 編號或 PR 網址。")
+    cleanup_cmd.add_argument("--purge", action="store_true", help="連長期狀態與私有 ref 一起刪除（無法復原）。")
+    cleanup_cmd.add_argument("--remote", help=same_number)
+    cleanup_cmd.set_defaults(func=cmd_cleanup)
     return parser
 
 

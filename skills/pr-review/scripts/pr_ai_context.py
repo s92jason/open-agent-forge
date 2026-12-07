@@ -820,6 +820,8 @@ def build_context(
 
     manifest = _manifest(sections, actions, budget)
     manifest["attached"] = list(extras)
+    # 沒有完整檔案（專案設成不建立 worktree，或建不起來）：頁面的「會附上什麼」要說沒有附上檔案內容與別處的用處
+    manifest["no_full_files"] = root is None
     return PreparedContext(system=SYSTEM_PROMPT, blocks=blocks, manifest=manifest, subject=subject)
 
 

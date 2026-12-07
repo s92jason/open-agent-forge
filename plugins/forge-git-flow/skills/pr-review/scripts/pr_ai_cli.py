@@ -58,6 +58,9 @@ _ORPHAN_GRACE = 0.5   # 主行程結束後，留在背景、還握著輸出的�
 _MAX_STDERR = 64 * 1024
 _MAX_LINE = 4 * 1024 * 1024
 _VERSION_RE = re.compile(r"\d+\.\d+(?:\.\d+)?")
+# Effort 的值只會是小寫英文字（設定存檔時已經對過那一家的級別）；組參數前再擋一次，不讓任何別的字進到命令列
+_EFFORT_RE = re.compile(r"[a-z]{2,16}")
+_MODELS_TIMEOUT = 30.0
 
 
 class CliTool:
@@ -70,8 +73,24 @@ class CliTool:
     # (正規式, 原因代碼, 白話)；依序比對，第一個中的算數。比不到的一律附原文。
     error_patterns: Tuple[Tuple[str, str, str], ...] = ()
 
+    # 列模型：依序試這幾個指令（都不花額度、不問 AI），第一個列得出模型的算數；沒有列模型的指令時用 alias_models
+    models_args: Tuple[Tuple[str, ...], ...] = ()
+    alias_models: Tuple[Tuple[str, str], ...] = ()
+    models_note = ""
+
     def args(self, conn: Connection, workdir: str, request: ChatRequest) -> List[str]:
         raise NotImplementedError
+
+    def effort_args(self, effort: str) -> List[str]:
+        """把 Effort 交給工具的參數；不支援時是空的。"""
+        return []
+
+    def _effort(self, conn: Connection) -> List[str]:
+        return self.effort_args(conn.effort) if conn.effort and _EFFORT_RE.fullmatch(conn.effort) else []
+
+    def parse_models(self, text: str) -> List[Dict[str, Any]]:
+        """從列模型指令的輸出讀出 ``[{"id", "name", "efforts"?, "default_effort"?}]``。"""
+        return []
 
     def prompt(self, request: ChatRequest) -> str:
         return request.plain_prompt(include_system=True)
@@ -96,6 +115,8 @@ _GENERIC_PATTERNS: Tuple[Tuple[str, str, str], ...] = (
     (r"(?i)unknown option|unexpected argument|unrecognized (?:option|argument)|invalid value for '--"
      r"|unknown configuration field|unknown feature flag",
      "cli_outdated", "命令列工具不認得需要的選項，版本可能太舊。請先更新這個工具。"),
+    (r"(?i)(?:reasoning[ _-]?effort|effort(?: level)?)\b.{0,80}\b(?:not supported|unsupported|not available|invalid)",
+     "effort_rejected", "這個模型不收選的那一級 Effort。"),
     (r"(?i)rate.?limit", "rate_limit", "請求太頻繁，被限流了。等一下再問。"),
     (r"(?i)quota|usage limit|limit reached|credit balance|out of credits|insufficient",
      "billing", "額度看起來用完了（判斷依據是工具的訊息，原文附在後面）。"),
@@ -131,6 +152,11 @@ class CopilotTool(CliTool):
          "disabled_by_admin", "公司的管理員沒有開放這個帳號使用 Copilot CLI（或沒有 Copilot 授權）。請洽管理員，或改用別家。"),
     )
 
+    # 模型清單：``copilot help config`` 的 ``model`` 那一段列出這個版本認得的全部模型（本機、不連網、不花額度）。
+    # 公司關掉的模型也在裡面，選到不能用的，問的時候 copilot 會回錯誤（照原文附在後面）
+    models_args = (("help", "config"),)
+    models_note = "列的是這個版本認得的全部模型，公司關掉的也在裡面。選到不能用的，問的時候會寫原因。"
+
     def args(self, conn: Connection, workdir: str, request: ChatRequest) -> List[str]:
         args = [
             "-s", "--stream", "on", "--no-color",
@@ -139,7 +165,27 @@ class CopilotTool(CliTool):
         ]
         if conn.model:
             args += ["--model", conn.model]
-        return args
+        return args + self._effort(conn)
+
+    def effort_args(self, effort: str) -> List[str]:
+        # ``copilot --help``（1.0.105）：--reasoning-effort <level>，none、minimal、low、medium、high、xhigh、max
+        return ["--reasoning-effort", effort]
+
+    def parse_models(self, text: str) -> List[Dict[str, Any]]:
+        models: List[Dict[str, Any]] = []
+        inside = False
+        for line in text.splitlines():
+            if re.match(r"^\s*`model`\s*:", line):
+                inside = True
+                continue
+            if not inside:
+                continue
+            item = re.match(r'^\s*-\s*"([^"\s]{1,200})"\s*$', line)
+            if item:
+                models.append({"id": item.group(1), "name": item.group(1)})
+            elif models and (not line.strip() or re.match(r"^\s*`", line)):
+                break  # 這一段結束（空行，或下一個設定）
+        return models
 
 
 class ClaudeTool(CliTool):
@@ -171,6 +217,10 @@ class ClaudeTool(CliTool):
          "billing", "Claude 的用量額度用完了，要等額度重置，或改用別家。"),
     )
 
+    # 沒有列模型的指令：列它認得的別名，會自動指到那個系列最新的版本（code.claude.com 的 model configuration）
+    alias_models = (("fable", "fable"), ("opus", "opus"), ("sonnet", "sonnet"), ("haiku", "haiku"))
+    models_note = "這個工具沒有列模型的指令，列的是它認得的別名，會自動指到最新的版本。"
+
     def args(self, conn: Connection, workdir: str, request: ChatRequest) -> List[str]:
         args = [
             "-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
@@ -180,7 +230,11 @@ class ClaudeTool(CliTool):
         ]
         if conn.model:
             args += ["--model", conn.model]
-        return args
+        return args + self._effort(conn)
+
+    def effort_args(self, effort: str) -> List[str]:
+        # ``claude --help``（2.1.336）：--effort <level>，low、medium、high、xhigh、max；模型不收時工具自己降級
+        return ["--effort", effort]
 
     def prompt(self, request: ChatRequest) -> str:
         return request.plain_prompt(include_system=False)
@@ -260,7 +314,37 @@ class CodexTool(CliTool):
         ]
         if conn.model:
             args += ["-m", conn.model]
-        return args + ["-"]
+        return args + self._effort(conn) + ["-"]
+
+    # 模型目錄：``codex debug models``（JSON，官方標成實驗性質）。先試預設（會更新目錄），不行再試 --bundled（只讀程式內建的）。
+    # 只列 visibility 是 list 的；每個模型有自己支援的 Effort（supported_reasoning_levels）與預設（default_reasoning_level）
+    models_args = (("debug", "models"), ("debug", "models", "--bundled"))
+    models_note = "列的是 codex 的模型目錄裡給人選的那幾個；Effort 只列那個模型支援的級別。"
+
+    def effort_args(self, effort: str) -> List[str]:
+        # config reference：model_reasoning_effort（-c 覆寫；--strict-config 會擋下寫錯的鍵）
+        return ["-c", f'model_reasoning_effort="{effort}"']
+
+    def parse_models(self, text: str) -> List[Dict[str, Any]]:
+        try:
+            data = json.loads(text)
+        except (ValueError, RecursionError):
+            return []
+        items = data.get("models") if isinstance(data, dict) else data
+        models: List[Dict[str, Any]] = []
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict) or item.get("visibility") != "list" or not isinstance(item.get("slug"), str):
+                continue
+            levels = [
+                str(level.get("effort")) for level in item.get("supported_reasoning_levels") or []
+                if isinstance(level, dict) and isinstance(level.get("effort"), str) and _EFFORT_RE.fullmatch(level["effort"])
+            ]
+            default = item.get("default_reasoning_level")
+            models.append({
+                "id": item["slug"], "name": str(item.get("display_name") or item["slug"]),
+                "efforts": levels, "default_effort": default if isinstance(default, str) else "",
+            })
+        return models
 
     def parse(self, stdout: Any, state: Dict[str, Any]) -> Iterator[Any]:
         sent: Dict[str, int] = {}
@@ -440,6 +524,8 @@ def stream_cli(conn: Connection, request: ChatRequest, cancel: Optional[CancelTo
         if state.get("error_text") or proc.returncode != 0:
             raw = "\n".join(part for part in (state.get("error_text", ""), *state.get("notices", []), stderr) if part)
             cause, message = _classify(tool, raw)
+            if cause == "effort_rejected" and not conn.effort:
+                cause, message = "cli_failed", f"{tool.command} 執行失敗了（原文附在後面）。"
             if proc.returncode not in (0, None) and cause == "cli_failed":
                 message = f"{tool.command} 執行失敗了（結束碼 {proc.returncode}，原文附在後面）。"
             raise AiError(cause, message, detail=short_detail(raw or "（沒有任何輸出）"), partial=emitted)
@@ -481,6 +567,41 @@ def _drain(proc: "subprocess.Popen[bytes]", chunks: List[bytes]) -> None:
                 size += len(chunk)
     except (OSError, ValueError):
         pass
+
+
+def list_cli_models(cli: str) -> Dict[str, Any]:
+    """這個命令列工具能選的模型：``{"models": [{"id", "name", "efforts"?, "default_effort"?}], "source", "note"}``。
+
+    只執行不花額度的指令（``copilot help config``、``codex debug models``），和提問一樣在空的暫存資料夾、用過濾過的環境變數、有逾時。
+    沒有列模型的指令（Claude Code）時回傳它認得的別名。列不出來時丟出 :class:`AiError`（頁面改讓使用者自己填）。
+    """
+    tool = CLI_TOOLS.get(cli)
+    if tool is None:
+        raise AiError("unknown_provider", "不認得這個命令列工具。")
+    if tool.alias_models:
+        return {"models": [{"id": alias, "name": name} for alias, name in tool.alias_models], "source": "aliases", "note": tool.models_note}
+    executable = find_executable(tool)
+    if not executable:
+        raise AiError("not_installed", f"這台電腦找不到 {tool.command}。{tool.install_hint}")
+    problem = ""
+    for args in tool.models_args:
+        workdir = tempfile.mkdtemp(prefix="pr-review-ai-")
+        try:
+            result = subprocess.run(
+                [executable, *args], cwd=workdir, env=child_env(tool), capture_output=True,
+                stdin=subprocess.DEVNULL, timeout=_MODELS_TIMEOUT, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            problem = short_detail(f"{type(exc).__name__}: {exc}")
+            continue
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+        if result.returncode == 0:
+            models = tool.parse_models(result.stdout.decode("utf-8", "replace"))
+            if models:
+                return {"models": models, "source": " ".join(args), "note": tool.models_note}
+        problem = short_detail(result.stderr.decode("utf-8", "replace") or f"結束碼 {result.returncode}")
+    raise AiError("bad_response", f"{tool.command} 沒有列出模型（這個指令可能改了）。可以直接填模型名稱。", detail=problem)
 
 
 def cli_status(cli: str, check_version: bool = True) -> Dict[str, Any]:

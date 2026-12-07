@@ -132,6 +132,31 @@ review 頁面上的「問 AI」讓使用者對某一行（或按住 Shift 選的
 
 `GET {網址}/models`：Anthropic 照分頁讀完（`limit=1000`、`after_id`）；相容格式取 `data[].id`（裸陣列也認得），照 id 排序。
 Azure 的列標成「自己填」：`/openai/v1/models` 回的是不是部署，文件沒寫清楚，而送出時 `model` 要填部署名稱。
+查得到每個模型收哪幾級 Effort 的那幾家，清單的每個模型多一欄 `efforts`（照表上由低到高排；空的＝這個模型不收 Effort），
+查法見下一節。
+
+### Effort（推理強度）
+
+**沒選（照預設）時什麼都不送**，和沒有這個設定時完全一樣。有選才照那一列的 `effort_style` 送。
+各家都是 2026-12-05 對照官方文件核對的，出處寫在供應者表那一列的 `docs`。
+
+| 供應者 | 怎麼送 | 選單列的級別 | 查得到每個模型收哪幾級嗎 |
+|---|---|---|---|
+| Anthropic | `output_config.effort` | low～max | 可以：模型清單的 `capabilities.effort`（每一級各有 `supported`） |
+| OpenAI | 最上層 `reasoning_effort` | none、minimal、low、medium、high、xhigh、max | 不行：Models API 只有 id 等五個欄位，各模型收哪幾級只寫在文件的模型頁 |
+| Azure OpenAI | 最上層 `reasoning_effort` | none～xhigh | 不行。說明文章寫到 max、v1 的 REST 參考只到 xhigh，兩份不一致，照 REST 參考不列 max |
+| Gemini（相容網址） | 最上層 `reasoning_effort` | minimal～xhigh | 不行：原生 API 的模型只有「支不支援思考」。none 只有 2.5 收，所以不列 |
+| xAI | 最上層 `reasoning_effort` | none、low、medium、high、xhigh | 可以：`/models` 的 `capabilities.reasoning_effort`（`capabilities` 選填，沒寫就列全部） |
+| DeepSeek | 最上層 `reasoning_effort` | none、low、high、max | 可以：`/models` 的 `effort.supported_levels`（不含 none；資訊不明時整個省略） |
+| OpenRouter | `reasoning: {effort}` | none～max | 可以：`/models` 的 `reasoning.supported_efforts`。null＝全部都收；沒有這一欄或沒有 `reasoning`＝不開放選；`mandatory` 是 true 的不列 none |
+| Ollama | 最上層 `reasoning_effort` | none、low、medium、high | 可以：原生的 `POST /api/show`（**不在 `/v1` 底下**，網址去掉 `/v1` 再接）的 `thinking.values`；`[false]`＝不支援思考；只有 true／false 或沒寫就列表上的級別。本機服務，一個模型問一次，最多 40 個 |
+| LM Studio、自訂 | 不提供 | — | LM Studio 的 Chat Completions 文件沒有這個參數（只有它的 Responses 與原生 API 有）；自訂的網址不知道是哪一家 |
+
+**模型不收選的那一級時**：送出後如果回 400／422、而且錯誤訊息提到 effort（`reasoning_effort`、`output_config.effort` 之類），
+就當成「這個模型不收這一級」（`effort_rejected`），不帶 Effort 再問一次，回答上方註明「這個模型不收 X，已改用預設再問一次」。
+這是推論：有寫出被拒時訊息的只有 Azure（`Unsupported value: 'reasoning_effort' does not support …`），其他幾家只寫了狀態碼或沒寫。
+沒有帶 Effort 時的 400 一律照一般的錯誤回報，不會重問。另外三家多半不會走到這條路：
+OpenRouter 會自己換成最接近的級別、Ollama 改用模型的預設、DeepSeek 把 minimal／medium／xhigh 當成別名，都不報錯。
 
 ---
 
@@ -168,6 +193,7 @@ Azure 的列標成「自己填」：`/openai/v1/models` 回的是不是部署，
 | `--no-custom-instructions` | 不讀 AGENTS.md、CLAUDE.md、`.github/copilot-instructions.md`、`.github/instructions/**` 等指示檔 |
 | `--disable-builtin-mcps`、`--no-ask-user` | 關掉內建的 MCP 伺服器；不問使用者問題 |
 | `--model`（有填才加） | 不填就用 copilot 自己的預設 |
+| `--reasoning-effort <級別>`（有選才加） | `copilot --help`（1.0.105）：none、minimal、low、medium、high、xhigh、max |
 | 不關自動更新 | 關掉的話會改跑安裝檔內建的舊版（實測 1.0.100，而使用者平常跑的是已下載的 1.0.105） |
 
 **Claude Code**（`claude`，依 CLI reference、headless 與 `claude --help` 2.1.330）
@@ -182,6 +208,7 @@ Azure 的列標成「自己填」：`/openai/v1/models` 回的是不是部署，
 | `--no-session-persistence`、`--disable-slash-commands` | 不保存這次對話；不載入 skills 與指令 |
 | `--output-format stream-json --include-partial-messages --verbose` | 逐段輸出文字，最後一行是結果與用量 |
 | 不用 `--bare` | `--bare` 只接受 `ANTHROPIC_API_KEY`，不讀使用者的登入，而這裡刻意不傳任何 API key |
+| `--model`、`--effort <級別>`（有選才加） | `claude --help`（2.1.336）：Effort 是 low、medium、high、xhigh、max；模型不收那一級時工具自己降到它收的最高一級，pr-review 不用重問 |
 
 **Codex**（`codex exec`，依 non-interactive mode、config reference 與 `codex exec --help` 0.171.0）
 
@@ -196,6 +223,18 @@ Azure 的列標成「自己填」：`/openai/v1/models` 回的是不是部署，
 | `--strict-config` | `-c` 的鍵寫錯、或在新版被改名時直接報錯（翻成「版本太舊」），不會靜默無效、讓工具留著。0.171.0 的原始碼裡它也檢查 `-c` 覆寫 |
 | `--skip-git-repo-check`、`-C <暫存資料夾>`、`--json`、`--color never` | 暫存資料夾不是 git repo；JSONL 事件 |
 | `-m`（有填才加） | 不填就用 codex 的預設 |
+| `-c model_reasoning_effort="<級別>"`（有選才加，放在 `-` 前面） | config reference 的鍵；`--strict-config` 會擋下寫錯的鍵。級別依模型，從模型目錄讀 |
+
+**模型清單**（設定面板的模型選單；都不花額度、不問 AI，和提問一樣在空的暫存資料夾、用過濾過的環境變數、30 秒逾時）
+
+| 工具 | 怎麼撈 | 說明 |
+|---|---|---|
+| Copilot | `copilot help config`，讀 `` `model`: `` 那一段的 `- "名稱"` 行 | 本機、不連網。列的是這個版本認得的全部模型（2026-12-04 實測 31 個），公司關掉的也在裡面，選到不能用的，問的時候會照工具的原文說原因 |
+| Codex | `codex debug models`（JSON），失敗再試 `codex debug models --bundled` | 官方標成實驗性質；預設會更新目錄，`--bundled` 只讀程式內建的。只列 `visibility` 是 `list` 的；每個模型的 `supported_reasoning_levels[].effort` 是它收的 Effort，`default_reasoning_level` 是預設。兩個都失敗就退回自己填 |
+| Claude Code | 沒有列模型的指令 | 列它認得的別名 `fable`、`opus`、`sonnet`、`haiku`（會指到那個系列最新的版本），也可以自己填完整的模型名稱 |
+
+清單存在 `ai-models.json`：鍵包含工具的版本（`--version`），一天過期；工具換了版本、或使用者按「重新查」就重撈。
+選單第一項是「工具的預設」（不帶模型參數），最後一項是「自己填…」。
 
 ### 關不乾淨的地方
 
@@ -327,6 +366,8 @@ Azure 的列標成「自己填」：`/openai/v1/models` 回的是不是部署，
 - **OpenAI 相容的服務**：在 `pr_ai_providers.py` 的 `PROVIDERS` 加一列就好，不用改任何接法的程式。填 `id`、`name`、`transport="openai"`、
   `default_base_url`（或 `base_url_hint`）、`auth`、`token`、`models`、`token_url`、`docs`，文件寫了支援 `include_usage` 才設 `stream_usage=True`。
   然後跑 `validate_table()`（測試會跑）。`test_pr_ai.py` 的 `ToyProviderTests` 就是用一個玩具供應者證明這件事。
+  文件寫了 Effort 參數才填 `efforts`（由低到高）與 `effort_style`；模型清單查得到每個模型收哪幾級時，再在
+  `pr_ai_http.py` 的 `_EFFORT_READERS` 加一個讀法、`EFFORT_LOOKUPS` 加它的名字，填進 `effort_lookup`。
 - **Anthropic 格式的服務**：一樣加一列，`transport="anthropic"`、`auth="x-api-key"`。
 - **新的命令列工具**：除了加一列（`transport="cli"`、`cli="<名稱>"`），還要在 `pr_ai_cli.py` 寫一個 `CliTool` 子類別並加進 `CLI_TOOLS`：
   它的旗標（關掉工具、不讀專案設定、從 stdin 讀提示）、輸出怎麼讀、錯誤怎麼認。每個工具的做法都不同，所以只能寫在程式裡。
