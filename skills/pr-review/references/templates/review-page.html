@@ -355,6 +355,14 @@ details.old-comments > summary { cursor: pointer; font-size: 13px; color: var(--
 .storage-row .size { text-align: right; font-variant-numeric: tabular-nums; }
 .settings-line .spacer { flex: 1; }
 .lead-text { color: var(--text-2); }
+/* 設定的「回報問題」：我的回報的清單（編號、日期、進度、連結）與表單會帶上的內容，沿用暫存清單的樣子 */
+.report-list { grid-template-columns: max-content max-content minmax(0, 1fr) max-content; }
+.report-list .strong { font-weight: 600; }
+.report-links { display: inline-flex; align-items: center; gap: 8px; }
+.report-fields { grid-template-columns: max-content minmax(0, 1fr); }
+pre.report-error { max-height: 160px; overflow: auto; margin: 0; }
+a.outline { display: inline-flex; align-items: center; height: 30px; padding: 0 12px; border: 1px solid var(--accent); border-radius: 6px; background: var(--surface); color: var(--accent); font-size: 14px; font-weight: 600; }
+a.outline:hover { background: var(--accent-bg); text-decoration: none; }
 .worktree-choice label { align-items: flex-start; padding: 10px 12px; }
 .worktree-choice input { margin-top: 5px; }
 .worktree-choice .option-body { display: flex; flex-direction: column; gap: 4px; padding: 0; color: var(--muted); }
@@ -1152,6 +1160,33 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       var bad = !!((report.failed && report.failed.length) || (report.errors && report.errors.length));
       return { text: report.summary || (bad ? '暫存清理沒有完成。' : '沒有要清的。'), bad: bad };
     }
+    // 「我的回報」一則的進度：服務給 key（修好的還有版本與要不要更新），這裡換成白話。
+    // reply：要不要放「到 GitHub 回覆」（只有需要補充資訊時）
+    var REPORT_TEXT = {
+      received: '已收到，等維護者看過。', running: '修正中。', pr_open: '已經有修正，等維護者確認。',
+      needs_info: '需要你補充資訊。', maintainer: '要維護者親自處理。', closed: '已關閉，這一則不會修。',
+      not_found: '還沒在 GitHub 上看到，可能還沒按送出。', unknown: '暫時查不到進度。'
+    };
+    function reportStatus(row) {
+      var key = row && row.key;
+      if (key === 'fixed') {
+        if (!row.version) return { text: '已修好，更新到最新版就有。', reply: false };
+        if (row.update === false) return { text: '已修好（' + row.version + ' 版），你現在的版本已經有這個修正。', reply: false };
+        if (row.update === true) return { text: '已修好，更新到 ' + row.version + ' 版就有。', reply: false };
+        return { text: '已修好，包含在 ' + row.version + ' 版。', reply: false };
+      }
+      return { text: REPORT_TEXT[key] || REPORT_TEXT.unknown, reply: key === 'needs_info' };
+    }
+    // 入口要不要提示「有新進度」：任何一則有還沒看過的新進度
+    function reportsUnseen(rows) {
+      return (rows || []).some(function (row) { return !!(row && row.unseen); });
+    }
+    // 查不到進度時的說明（服務給的 error）；沒出錯時是空字串
+    function reportsError(error) {
+      if (!error) return '';
+      if (error === 'rate_limited') return '暫時查不到：GitHub 限制了不登入的查詢次數（同一個網路每小時 60 次），過一陣子再看。';
+      return '暫時查不到：連不上 GitHub。';
+    }
     return { verdictRules: verdictRules, defaultSummary: defaultSummary, groupViewed: groupViewed,
       filesToMark: filesToMark, keyAction: keyAction, viewedRequests: viewedRequests, isStale: isStale,
       splitLines: splitLines, askReady: askReady, contextLine: contextLine, lastAnswer: lastAnswer,
@@ -1160,7 +1195,8 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       lineRange: lineRange, mentionAt: mentionAt, mentionedPaths: mentionedPaths, unknownMentions: unknownMentions,
       mentionDone: mentionDone, strongMention: strongMention, resolveMention: resolveMention, splitMentions: splitMentions,
       mentionEnd: mentionEnd, shortName: shortName, providerLabel: providerLabel, turnSource: turnSource,
-      effortChoices: effortChoices, cleanResult: cleanResult };
+      effortChoices: effortChoices, cleanResult: cleanResult, reportStatus: reportStatus, reportsUnseen: reportsUnseen,
+      reportsError: reportsError };
   })();
   /* page-logic:end */
 
@@ -4188,6 +4224,135 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     };
   }
 
+  // ---- 設定的「回報問題」：開一張填好的 GitHub 回報表單（使用者自己看過、自己送出），以及「我的回報」的進度。
+  // 進度是不登入讀公開的 issue：服務一次最多發一個請求、結果留幾分鐘。有新進度時，入口（設定按鈕、分頁標籤）多一個「•」
+  var feedbackInfo = data.feedback || { available: false };
+  var feedbackMarks = [];  // 入口上的「有新進度」：每一個都是 function(on)，節點已經不在頁面上時回傳 false
+  function setFeedbackUnseen(on) {
+    feedbackInfo.unseen = !!on;
+    feedbackMarks = feedbackMarks.filter(function (mark) { return mark(!!on) !== false; });
+  }
+  function loadFeedback(refresh) {
+    return api('/api/feedback/status', { refresh: !!refresh }).then(function (res) {
+      if (res.ok) setFeedbackUnseen(PageLogic.reportsUnseen(res.reports));
+      return res;
+    });
+  }
+  function shortDate(iso) {
+    var moment = iso ? new Date(iso) : null;
+    return moment && !isNaN(moment.getTime()) ? (moment.getMonth() + 1) + '/' + moment.getDate() : '';
+  }
+  function outLink(href, text) {
+    return h('a', { href: href, target: '_blank', rel: 'noopener noreferrer', text: text });
+  }
+  function feedbackSettingsSection() {
+    var prepareBtn = h('button', { class: 'outline', type: 'button', text: '準備回報' });
+    var preview = h('div', { class: 'settings-group', hidden: true, 'aria-live': 'polite' });
+    var table = h('div', { class: 'storage-list report-list', role: 'table', 'aria-label': '我的回報', hidden: true });
+    var listNote = h('p', { class: 'msg', 'aria-live': 'polite' });
+    var refreshBtn = h('button', { class: 'link', type: 'button', text: '重新查' });
+    var loaded = false, loading = false;
+
+    function showPreview(res) {
+      preview.textContent = '';
+      if (!res.ok || !res.url) {
+        preview.append(h('p', { class: 'msg error', text: res.message || '沒有準備好，請再按一次。' }));
+        return;
+      }
+      var fields = res.fields || {};
+      appendChildren(preview, [
+        h('h4', { text: '表單會先帶上這些' }),
+        h('div', { class: 'storage-list report-fields' }, [
+          ['版本', fields.version], ['環境', fields.environment], ['回報編號', fields.report_id]
+        ].map(function (pair) {
+          return h('div', { class: 'storage-row' }, [h('span', { class: 'quiet', text: pair[0] }), h('span', { text: pair[1] || '' })]);
+        })),
+        fields.error
+          ? h('pre', { class: 'report-error', text: fields.error })
+          : h('p', { class: 'draft-note', text: '沒有最近的錯誤訊息。' }),
+        h('p', { class: 'draft-note', text: '主機名、專案名與資料夾已經換成代稱，看起來像憑證的內容已經遮掉。' }),
+        res.truncated ? h('p', { class: 'draft-note', text: '錯誤訊息太長，只帶最後的部分。' }) : null,
+        h('div', { class: 'settings-line' }, [
+          h('a', { class: 'outline', href: res.url, target: '_blank', rel: 'noopener noreferrer', text: '在 GitHub 打開表單' })
+        ]),
+        h('p', { class: 'draft-note', text: '打開之後補上「做了什麼」與「實際的結果」，看過再按送出。' }),
+        h('p', { class: 'draft-note', text: '那裡是公開的，任何人都看得到：不要貼截圖，也不要寫公司內部的名稱。需要 GitHub 帳號。' })
+      ]);
+    }
+    prepareBtn.addEventListener('click', function () {
+      prepareBtn.disabled = true;
+      preview.hidden = false;
+      preview.textContent = '';
+      preview.append(h('p', { class: 'draft-note', text: '準備中…' }));
+      api('/api/feedback/new', {}).then(function (res) {
+        prepareBtn.disabled = false;
+        showPreview(res);
+        if (res.ok) load(false);  // 新的這一則列進「我的回報」（還沒送出）
+      });
+    });
+
+    function renderList(res) {
+      var rows = res.reports || [];
+      table.textContent = '';
+      rows.forEach(function (row) {
+        var shown = PageLogic.reportStatus(row);
+        var links = [];
+        if (shown.reply) links.push(outLink(row.url, '到 GitHub 回覆'));
+        else if (row.key !== 'not_found') links.push(outLink(row.url, row.issue ? '看 issue' : '在 GitHub 上找'));
+        if (row.key === 'not_found') {
+          links.push(h('button', { class: 'link quiet', type: 'button', text: '移除', on: { click: function () {
+            api('/api/feedback/remove', { id: row.id }).then(function () { load(false); });
+          } } }));
+        }
+        table.append(h('div', { class: 'storage-row', role: 'row' }, [
+          h('span', { role: 'cell', class: 'num', text: row.issue ? '#' + row.issue : row.id, title: '回報編號 ' + row.id }),
+          h('span', { role: 'cell', class: 'quiet', text: shortDate(row.created_at) }),
+          h('span', { role: 'cell', class: row.unseen ? 'strong' : '', text: (row.unseen ? '• ' : '') + shown.text }),
+          h('span', { role: 'cell', class: 'report-links' }, links)
+        ]));
+      });
+      table.hidden = !rows.length;
+      var error = PageLogic.reportsError(res.error);
+      listNote.className = error ? 'msg error' : 'draft-note';
+      listNote.textContent = rows.length ? error : '還沒有回報。';
+      if (error) listNote.append(' ', outLink(res.new_url, '到 GitHub 上看'));
+    }
+    function load(refresh) {
+      if (loading) return;
+      loading = true;
+      if (!loaded) { listNote.className = 'draft-note'; listNote.textContent = '查詢中…'; }
+      loadFeedback(refresh).then(function (res) {
+        loading = false;
+        if (!res.ok) { listNote.className = 'msg error'; listNote.textContent = res.message || '讀不到我的回報。'; return; }
+        loaded = true;
+        renderList(res);
+        // 打開了就算看過：記下每一則現在的進度（這一次的清單仍標著「•」），入口的提示拿掉
+        if (PageLogic.reportsUnseen(res.reports)) api('/api/feedback/seen', { reports: res.reports });
+        setFeedbackUnseen(false);
+      });
+    }
+    refreshBtn.addEventListener('click', function () { load(true); });
+
+    return {
+      node: h('section', { class: 'settings-section', 'aria-label': '回報問題' }, [
+        h('h3', { text: '回報問題' }),
+        h('p', { class: 'lead-text', text: '遇到 pr-review 的問題，可以直接回報給維護者。會在 GitHub 開一張填好的表單，你看過內容再自己按送出；小問題會自動修正。' }),
+        h('div', { class: 'settings-group' }, [
+          h('div', { class: 'settings-line' }, [h('h4', { text: '回報新的問題' }), h('span', { class: 'spacer' }), prepareBtn]),
+          h('p', { class: 'draft-note', text: '會帶上 pr-review 的版本、作業系統與 Python 的版本，以及最近一次的錯誤訊息。' })
+        ]),
+        preview,
+        h('div', { class: 'settings-group' }, [
+          h('div', { class: 'settings-line' }, [h('h4', { text: '我的回報' }), h('span', { class: 'spacer' }), refreshBtn]),
+          table,
+          listNote,
+          h('p', { class: 'draft-note', text: '進度是從公開的 GitHub 讀的，不用登入，幾分鐘查一次。' })
+        ])
+      ]),
+      load: load
+    };
+  }
+
   // 「設定」的「送出 review」分頁：預設的結論、「要求修改」的預設說明、核准後要不要問合併
   function sendSettingsSection() {
     var mark = savedMark();
@@ -4595,11 +4760,26 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     if (aiOn) panes.push(['ai', '問 AI', aiSettingsSection()]);
     var storageSection = storageInfo.available ? storageSettingsSection() : null;
     if (storageSection) panes.push(['storage', '暫存空間', storageSection.node]);
+    var feedbackSection = feedbackInfo.available ? feedbackSettingsSection() : null;
+    if (feedbackSection) panes.push(['feedback', '回報問題', feedbackSection.node]);
     var current = panes.some(function (pane) { return pane[0] === focus; }) ? focus : 'send';
     var tabs = panes.map(function (pane) {
       return h('button', { role: 'tab', id: 'settings-tab-' + pane[0], 'aria-controls': 'settings-pane-' + pane[0],
         'aria-selected': String(pane[0] === current), text: pane[1] });
     });
+    // 「回報問題」的分頁標籤：我的回報有新進度時多一個「•」
+    if (feedbackSection) {
+      var feedbackTab = tabs[panes.length - 1];
+      var markTab = function (on) {
+        if (!feedbackTab.isConnected && feedbackTab.dataset.shown) return false;
+        feedbackTab.textContent = on ? '回報問題 •' : '回報問題';
+        feedbackTab.title = on ? '我的回報有新進度' : '';
+        if (on) feedbackTab.setAttribute('aria-label', '回報問題（我的回報有新進度）'); else feedbackTab.removeAttribute('aria-label');
+        return true;
+      };
+      markTab(!!feedbackInfo.unseen);
+      feedbackMarks.push(markTab);
+    }
     var paneNodes = panes.map(function (pane) {
       return h('div', { class: 'settings-pane', role: 'tabpanel', id: 'settings-pane-' + pane[0],
         'aria-labelledby': 'settings-tab-' + pane[0], hidden: pane[0] !== current }, pane[2]);
@@ -4613,6 +4793,8 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       if (id === 'storage' && storageSection) storageSection.load();
       // 排程的現況在打開這個分頁時才讀（要問三個工具的版本）
       if (id === 'prerun') prerunSection.load();
+      // 我的回報在打開這個分頁時才查（不登入讀 GitHub 有次數限制）
+      if (id === 'feedback' && feedbackSection) feedbackSection.load(false);
     }
     tabs.forEach(function (tab, index) { tab.addEventListener('click', function () { select(panes[index][0]); }); });
     var dialog = h('dialog', { id: 'settings-dialog', 'aria-label': '設定' }, [
@@ -4632,10 +4814,12 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       dialog.remove();
     });
     document.body.append(dialog);
+    if (feedbackTab) feedbackTab.dataset.shown = '1';
     if (dialog.showModal) dialog.showModal(); else dialog.setAttribute('open', '');
     tabs.forEach(function (tab, index) { if (panes[index][0] === current) tab.focus(); });
     if (current === 'storage' && storageSection) storageSection.load();
     if (current === 'prerun') prerunSection.load();
+    if (current === 'feedback' && feedbackSection) feedbackSection.load(false);
   }
 
   function scrollToNode(node) {
@@ -5038,8 +5222,16 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         } } }),
         submit: h('button', { class: 'primary', on: { click: startSubmit } }),
         reload: h('button', { class: 'reload', hidden: true, text: '重新整理', title: '這一頁不是最新的一輪', on: { click: function () { window.location.reload(); } } }),
-        settings: h('button', { 'aria-haspopup': 'dialog', text: '設定', on: { click: openSettings } })
+        settings: h('button', { 'aria-haspopup': 'dialog', text: '設定', on: { click: function () { openSettings(); } } })
       };
+      // 我的回報有新進度：設定按鈕多一個「•」（顏色只留給嚴重度，所以用文字）
+      var settingsBtn = liveUi.settings;
+      feedbackMarks.push(function (on) {
+        settingsBtn.textContent = on ? '設定 •' : '設定';
+        settingsBtn.title = on ? '我的回報有新進度' : '';
+        return true;
+      });
+      setFeedbackUnseen(!!feedbackInfo.unseen);
     }
     var menu = h('details', { class: 'menu' }, [
       h('summary', { text: '檢視' }),
@@ -5047,7 +5239,10 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         notesBtn,
         h('button', { text: '全部展開', on: { click: function () { setAllOpen(true); } } }),
         h('button', { text: '全部收合', on: { click: function () { setAllOpen(false); } } }),
-        themeBtn
+        themeBtn,
+        live && feedbackInfo.available
+          ? h('button', { text: '回報問題…', on: { click: function () { menu.open = false; openSettings('feedback'); } } })
+          : null
       ])
     ]);
     document.addEventListener('click', function (ev) {
@@ -5200,6 +5395,20 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState !== 'visible') return;
       readLive(5000, false, LIVE_MAX_AGE).then(function (res) { if (res && res.ok && res.live) applyLiveQuiet(res.live); });
+    });
+  }
+
+  // 我的回報：有還沒結束的回報時，打開頁面後在背景查一次（服務最多發一個請求、結果留幾分鐘），有新進度就在入口提示
+  if (live && feedbackInfo.available && feedbackInfo.lookup) {
+    setTimeout(function () { loadFeedback(false); }, 1500);
+  }
+  // 頁面上的程式出錯：記成「最近一次的錯誤」，回報時帶進表單（一頁最多記三次，只送訊息與行號）
+  if (live && feedbackInfo.available) {
+    var pageErrors = 0;
+    window.addEventListener('error', function (ev) {
+      if (pageErrors >= 3 || !ev || !ev.message) return;
+      pageErrors += 1;
+      api('/api/feedback/error', { message: String(ev.message), where: '第 ' + ev.lineno + ' 行第 ' + ev.colno + ' 個字' });
     });
   }
 

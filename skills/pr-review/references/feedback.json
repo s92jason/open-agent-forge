@@ -1,0 +1,32 @@
+{
+  "schema_version": 2,
+  "about": "「回報問題」與「我的回報」自己執行時要的約定：組表單網址、認出自己的回報、把標籤翻成進度。plugin 會單獨安裝，所以這一份跟著 plugin 走；和公開庫的表單、私人庫自動修的設定（scripts/feedback-autofix.json）重複的部分由 repo 級的測試檢查一致。",
+  "repo": "s92jason/open-agent-forge",
+  "plugin": {
+    "name": "forge-git-flow"
+  },
+  "template": "pr-review-report.yml",
+  "title_prefix": "[pr-review] ",
+  "report_id": {
+    "prefix": "PRR-",
+    "alphabet": "23456789ABCDEFGHJKMNPQRSTUVWXYZ",
+    "groups": [4, 4]
+  },
+  "fields": {
+    "version": {"label": "pr-review 的版本"},
+    "environment": {"label": "環境"},
+    "steps": {"label": "做了什麼"},
+    "expected": {"label": "預期的結果"},
+    "actual": {"label": "實際的結果"},
+    "error": {"label": "錯誤訊息"},
+    "report_id": {"label": "回報編號"}
+  },
+  "labels": {
+    "target": "skill:pr-review",
+    "running": "autofix-running",
+    "pr_open": "autofix-pr-open",
+    "needs_info": "needs-info",
+    "needs_maintainer": "needs-maintainer",
+    "fixed_in_prefix": "fixed-in-"
+  }
+}

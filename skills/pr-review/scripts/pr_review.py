@@ -20,6 +20,9 @@
                        不接受參數、環境變數或管線
   remove-token <網址>  移除某一台 Gitea 的 token 與設定
   cleanup <pr>   移除 worktree 與暫存；加 --purge 連長期狀態與私有 ref 一起刪
+  report         產生「回報問題」的連結：預先填好的 GitHub 表單（主機名與 owner／repo 已換成代稱），由使用者看過再送出
+
+出錯時會把錯誤記成「最近一次的錯誤」（回報時帶進表單）；review 服務起不來或程式本身出錯時，輸出多一個 ``report_url``。
 
 ``<pr>`` 是 PR 編號（128）或 PR 網址（…/owner/repo/pulls/128）。
 每個子命令都在目前所在的專案資料夾執行；要對另一個專案執行時，在子命令前面加 ``--repo <資料夾>``
@@ -91,6 +94,7 @@ from utils import (  # noqa: E402
 
 import pr_cleanup as cleanup  # noqa: E402
 import pr_config as cfg  # noqa: E402
+import pr_feedback as feedback  # noqa: E402
 import pr_schedule as sched  # noqa: E402
 from pr_ai_providers import get_provider as get_ai_provider  # noqa: E402
 import pr_state as rs  # noqa: E402
@@ -169,10 +173,29 @@ def emit(payload: Dict[str, Any]) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=2))
 
 
-def fail(message: str, **extra: Any) -> NoReturn:
-    """印出錯誤並以非 0 結束。"""
+def fail(message: str, *, report: bool = False, **extra: Any) -> NoReturn:
+    """印出錯誤並以非 0 結束。錯誤記成「最近一次的錯誤」；``report`` 時另外附上回報的連結（頁面打不開、程式本身出錯時用）。"""
+    feedback.record_error(message, CURRENT_COMMAND or "命令列")
+    if report:
+        link = feedback.report_url_or_none(repo_paths=_feedback_repo_paths(), where=CURRENT_COMMAND or "命令列")
+        if link:
+            extra["report_url"] = link
     emit({"ok": False, "error": message, **extra})
     raise SystemExit(1)
+
+
+def _feedback_repo_paths() -> List[Path]:
+    """回報時要換成代稱的專案資料夾：目前所在的專案（不是 git 專案時是空的）。
+
+    不用 :func:`repo_root`：它找不到 repo 時會呼叫 :func:`fail` 印出另一段 JSON。"""
+    try:
+        start = start_dir()
+        result = _run_git(start, ["rev-parse", "--show-toplevel"], timeout=10) if start.is_dir() else None
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if result is None or result.returncode != 0:
+        return []
+    return [Path(result.stdout.decode("utf-8", errors="replace").strip())]
 
 
 def _run_git(repo: Path, args: Any, timeout: Optional[float] = None) -> "subprocess.CompletedProcess[bytes]":
@@ -204,6 +227,8 @@ def git(repo: Path, *args: str, check: bool = True) -> str:
 
 # 命令列的 --repo：要操作的專案資料夾。沒有指定時用目前所在的資料夾。
 REPO_OVERRIDE: Optional[str] = None
+# 正在執行的子命令（記錯誤時標出是在哪一步）
+CURRENT_COMMAND: str = ""
 
 
 def start_dir() -> Path:
@@ -1624,7 +1649,7 @@ def _serve_foreground(repo: Path, number: int, state_dir: Path, idle_seconds: fl
         number=number, state_dir=state_dir, page_data=page_data, target=target,
         render=lambda data: _without_exit(lambda: render_page(data)), remember=remember,
         project_id=project_id, ask_inputs=inputs, on_use=used, storage=storage, projects=project_rows,
-        schedule=schedule,
+        schedule=schedule, repo_root=repo,
     )
     server, key = make_server(service, 0, idle_seconds, code_version())
 
@@ -1685,10 +1710,10 @@ def cmd_serve(args: argparse.Namespace) -> None:
             if info and info.get("pid") == child.pid:
                 break
             if child.poll() is not None:
-                fail("review 服務啟動失敗。", log=str(state_dir / "server.log"))
+                fail("review 服務啟動失敗。", report=True, log=str(state_dir / "server.log"))
             time.sleep(0.1)
         else:
-            fail("review 服務沒有在時間內啟動。", log=str(state_dir / "server.log"))
+            fail("review 服務沒有在時間內啟動。", report=True, log=str(state_dir / "server.log"))
     assert info is not None
 
     url = f"http://127.0.0.1:{info['port']}/"
@@ -3141,18 +3166,40 @@ def build_parser() -> argparse.ArgumentParser:
     cleanup_cmd.add_argument("--purge", action="store_true", help="連長期狀態與私有 ref 一起刪除（無法復原）。")
     cleanup_cmd.add_argument("--remote", help=same_number)
     cleanup_cmd.set_defaults(func=cmd_cleanup)
+
+    report = sub.add_parser(
+        "report", help="產生「回報問題」的連結：預先填好的 GitHub 表單，由使用者看過再送出（不送出任何東西）。"
+    )
+    report.set_defaults(func=cmd_report)
     return parser
+
+
+def cmd_report(_args: argparse.Namespace) -> None:
+    """產生回報的連結（和頁面的「回報問題」是同一個產生器）。只寫這台電腦上的回報編號，不連網。"""
+    emit(feedback.build_report(repo_paths=_feedback_repo_paths(), where="命令列"))
 
 
 def main() -> int:
     """命令列進入點。"""
-    global REPO_OVERRIDE
+    global REPO_OVERRIDE, CURRENT_COMMAND
     args = build_parser().parse_args()
     REPO_OVERRIDE = args.repo
+    CURRENT_COMMAND = str(args.cmd or "")
     try:
         args.func(args)
     except GitError as exc:
         fail(str(exc))
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except Exception as exc:  # noqa: BLE001 - 程式本身出錯：照樣輸出 JSON，附上回報的連結
+        import traceback
+
+        detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)[-6:])
+        feedback.record_error(detail, CURRENT_COMMAND or "命令列")
+        link = feedback.report_url_or_none(repo_paths=_feedback_repo_paths(), where=CURRENT_COMMAND or "命令列")
+        emit({"ok": False, "error": f"pr-review 的程式出錯了：{exc.__class__.__name__}: {exc}", "cause": "crash",
+              **({"report_url": link} if link else {})})
+        return 1
     return 0
 
 

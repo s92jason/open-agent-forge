@@ -12,6 +12,8 @@
 - 草稿、忽略的意見、「已看」與合併的結果存在 PR 的長期狀態目錄（``review.json``），關掉瀏覽器或換一輪都還在。
 - 「問 AI」（``/api/ai/*``）由 ``pr_ask.AskService`` 處理：回答只有使用者自己看得到，不會自己變成留言、也不會送到 Gitea。
   提問的回應是逐行的 JSON（``application/x-ndjson``），回答邊產生邊送；頁面關掉時服務會發現連線斷了，停止那次提問。
+- 「回報問題」與「我的回報」（``/api/feedback/*``）由 ``pr_feedback`` 處理：只產生預先填好的 GitHub 表單網址（由使用者自己送出），
+  以及不登入讀公開的 issue 看進度。這裡發生的錯誤（500）會記成「最近一次的錯誤」，回報時帶進表單。
 """
 from __future__ import annotations
 
@@ -29,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pr_config as cfg
+import pr_feedback as feedback
 import pr_state as rs
 from pr_ask import AskService, ClientGone
 from pr_ai_types import CancelToken
@@ -188,6 +191,7 @@ class ReviewService:
         storage: Optional[Callable[[str], Dict[str, Any]]] = None,
         projects: Optional[Callable[[], List[Dict[str, Any]]]] = None,
         schedule: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]] = None,
+        repo_root: Optional[Path] = None,
     ) -> None:
         """``page_data`` 回傳目前這一輪的頁面資料；``target`` 回傳要連的 Gitea（網址、owner、repo、token）；
         ``render`` 把頁面資料變成 HTML；``remember`` 在讀到 PR 的標題等資訊時被呼叫，讓它們存進長期狀態；
@@ -196,8 +200,10 @@ class ReviewService:
         ``on_use`` 在頁面有請求時被呼叫（一小時最多一次），記下這個 PR 最後被使用的時間；
         ``storage(action)`` 是設定的「暫存空間」：``"status"`` 回傳現在的樣子，``"clean"`` 照規則清一次；
         ``projects`` 回傳用過的每個專案（``[{"id", "name", "path"}]``），設定的「每個專案問哪一家」用；
-        ``schedule(action, payload)`` 是設定的「排程預先分析」：``status``、``save``、``run``（現在試跑一次）、``project``。"""
+        ``schedule(action, payload)`` 是設定的「排程預先分析」：``status``、``save``、``run``（現在試跑一次）、``project``；
+        ``repo_root`` 是這個專案的資料夾，「回報問題」用它認出要換成代稱的 owner／repo 與路徑。"""
         self._remember = remember
+        self._repo_root = repo_root
         self._schedule = schedule
         self._on_use = on_use
         self._storage = storage
@@ -454,6 +460,7 @@ class ReviewService:
         data["ai"] = self.ai.page_state()
         data["storage"] = self._storage_settings()
         data["schedule"] = {"available": self._schedule is not None}
+        data["feedback"] = feedback.page_state()
         return self._render(data)
 
     def _storage_settings(self) -> Dict[str, Any]:
@@ -540,6 +547,42 @@ class ReviewService:
             "prerun_settings": cfg.load_prerun_settings(),
             "prerun_defaults": {"limit": cfg.DEFAULT_PRERUN_LIMIT, "max_limit": cfg.MAX_PRERUN_LIMIT},
         }
+
+    # ------------------------------------------------------------------ 回報問題、我的回報
+
+    def repo_paths(self) -> List[Path]:
+        """這個專案的資料夾（回報時用來認出要換成代稱的名稱）；不知道時是空的。"""
+        return [self._repo_root] if self._repo_root else []
+
+    def feedback_new(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        """「回報問題」：產生回報編號與預先填好的 GitHub 表單網址，並回傳表單會帶上的內容給頁面先看。不送出任何東西。"""
+        version = next((v for v in self._versions.values() if v), None)
+        return feedback.build_report(repo_paths=self.repo_paths(), gitea_version=version, where="review 頁面")
+
+    def feedback_status(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """「我的回報」：每一則的進度。最多向 GitHub 發一個不登入的請求，結果快取幾分鐘；``refresh`` 是使用者按了「重新查」。"""
+        return feedback.report_statuses(force=payload.get("refresh") is True)
+
+    def feedback_seen(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """使用者看過了「我的回報」：記下每一則現在的進度，之後有變才再提示。"""
+        rows = payload.get("reports")
+        feedback.mark_seen(rows if isinstance(rows, list) else [])
+        return {"ok": True}
+
+    def feedback_remove(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """從「我的回報」拿掉一則（只刪這台電腦的紀錄，GitHub 上的 issue 不動）。"""
+        report_id = str(payload.get("id") or "")
+        if not feedback.remove_report(report_id):
+            return {"ok": False, "message": "找不到這一則。"}
+        return {"ok": True}
+
+    def feedback_error(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """頁面上的程式出錯（JavaScript 的例外）：記成最近一次的錯誤，回報時帶進表單。"""
+        message = str(payload.get("message") or "")[:2000]
+        where = str(payload.get("where") or "")[:200]
+        if message:
+            feedback.record_error(f"{message}\n{where}".strip(), "review 頁面")
+        return {"ok": True}
 
     # ------------------------------------------------------------------ 使用者的操作
 
@@ -1192,6 +1235,12 @@ def make_server(
         "/api/ai/files": service.ai.files,
         "/api/ai/stop": service.ai_stop,
         "/api/ai/delete": service.ai_delete,
+        # 回報問題與我的回報：產生表單網址、看進度、記下看過了、拿掉一則、記下頁面上的錯誤
+        "/api/feedback/new": service.feedback_new,
+        "/api/feedback/status": service.feedback_status,
+        "/api/feedback/seen": service.feedback_seen,
+        "/api/feedback/remove": service.feedback_remove,
+        "/api/feedback/error": service.feedback_error,
     }
     # 回應是逐行的 JSON、邊產生邊送的端點
     streams: Dict[str, Callable[[Dict[str, Any], Callable[[Dict[str, Any]], None], CancelToken], None]] = {
@@ -1348,7 +1397,11 @@ def make_server(
                 try:
                     self._send(200, service.page().encode("utf-8"), "text/html; charset=utf-8")
                 except Exception as exc:  # noqa: BLE001 - 把原因顯示在頁面上
-                    self._text(500, f"頁面產生失敗：{exc}")
+                    feedback.record_error(f"頁面產生失敗：{exc.__class__.__name__}: {exc}", "review 服務")
+                    # 頁面打不開就按不到「回報問題」：在這裡直接給同一條回報連結
+                    link = feedback.report_url_or_none(repo_paths=service.repo_paths(), where="review 頁面")
+                    extra = f"\n\n要回報這個問題，請打開這個連結，在 GitHub 上看過內容再送出：\n{link}" if link else ""
+                    self._text(500, f"頁面產生失敗：{exc}{extra}")
                 return
             if parsed.path == "/api/live":
                 # Lax 的 cookie 會跟著別的網站發起的頂層導覽送來，所以讀資料的 GET 也要有頁面才會加的自訂標頭
@@ -1395,6 +1448,7 @@ def make_server(
             try:
                 self._json(200, action(payload))
             except Exception as exc:  # noqa: BLE001 - 把原因回給頁面，服務本身繼續運作
+                feedback.record_error(f"{parsed.path}：{exc.__class__.__name__}: {exc}", "review 服務")
                 self._json(500, {"ok": False, "message": f"發生錯誤：{exc}"})
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
