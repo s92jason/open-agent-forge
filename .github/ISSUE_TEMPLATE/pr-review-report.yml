@@ -1,0 +1,57 @@
+name: pr-review 回報問題
+description: 回報 pr-review 的問題。從 review 頁面的「回報問題」打開時，大部分欄位已經填好了。
+title: "[pr-review] "
+labels: ["skill:pr-review"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **送出之前請看一下：這裡是公開的，任何人都看得到。**
+        - 不要貼截圖。
+        - 不要寫公司內部的名稱（主機、專案、同事的名字）。從頁面打開時已經自動換成代稱，送出前再看一次。
+        - 小問題會由維護者放行後自動修正；第一次回報要等維護者看過。
+  - type: input
+    id: version
+    attributes:
+      label: pr-review 的版本
+      description: 頁面打開時會自動填好。
+      placeholder: forge-git-flow 1.9.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 環境
+      description: 作業系統、Python、Gitea 的版本。
+      placeholder: macOS 15.2、Python 3.13、Gitea 1.26
+  - type: textarea
+    id: steps
+    attributes:
+      label: 做了什麼
+      description: 照順序寫你按了什麼、在哪一個畫面。
+      placeholder: |
+        1. 打開 PR 的 review 頁面
+        2. 按「送出 review」
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 預期的結果
+  - type: textarea
+    id: actual
+    attributes:
+      label: 實際的結果
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: 錯誤訊息
+      description: 頁面或命令列顯示的錯誤。從頁面打開時會帶上最近一次的錯誤。
+      render: text
+  - type: input
+    id: report_id
+    attributes:
+      label: 回報編號
+      description: 頁面自動產生，用來在「我的回報」認出這一則。不用改。

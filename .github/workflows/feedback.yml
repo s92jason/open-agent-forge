@@ -1,0 +1,63 @@
+# 回報→自動修：判斷要不要觸發自動修，以及回報被修好的版本關掉時標上版本。
+#
+# 這個檔、.github/feedback/ 與 .github/ISSUE_TEMPLATE/ 裡的回報表單，都是由程式所在的 repo 的
+# feedback_install.py install 從那裡的設定產生的；要改請改那裡的設定或引擎，不要手改。
+#
+# - 每個可以收回報的目標有自己的表單，表單會自動加上那個目標的標籤；認標籤的規則在 .github/feedback/feedback.json。
+# - 放行照每個目標的等級：每人一次（作者以前被放行過就不用再等），或每一則都要維護者加上 auto-fix。
+# - 觸發自動修時只傳 issue 編號。issue 的標題、內文、留言只由腳本當資料讀，不進任何指令。
+# - issue 收在另一個 repo 時要設的 secret：FEEDBACK_DISPATCH_TOKEN（能觸發程式所在的 repo 的 workflow 的 token）、
+#   FEEDBACK_PRIVATE_REPO（程式所在的 repo 的 owner/repo）。收在同一個 repo 時不用設，用 GitHub 自動發的 token。
+name: feedback
+
+on:
+  issues:
+    types: [opened, labeled, closed]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  gate:
+    if: github.event_name == 'issue_comment' || github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/feedback/
+
+      - name: 判斷要不要觸發自動修
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISPATCH_TOKEN: ${{ secrets.FEEDBACK_DISPATCH_TOKEN }}
+          PRIVATE_REPO: ${{ secrets.FEEDBACK_PRIVATE_REPO }}
+          PRIVATE_WORKFLOW: ${{ vars.FEEDBACK_PRIVATE_WORKFLOW }}
+        run: python3 .github/feedback/feedback_gate.py gate
+
+  fixed:
+    if: github.event_name == 'issues' && github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/feedback/
+
+      - name: 回報被修好時標上版本
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/feedback/feedback_gate.py fixed

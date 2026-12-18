@@ -1,0 +1,60 @@
+{
+  "about": "由 feedback_install.py install 從程式所在的 repo 的設定產生，不要手改。",
+  "same_repo": false,
+  "labels": {
+    "approved": {
+      "name": "auto-fix",
+      "color": "5319e7",
+      "description": "維護者放行：可以自動修正（只有維護者能加）"
+    },
+    "running": {
+      "name": "autofix-running",
+      "color": "fbca04",
+      "description": "自動修正中"
+    },
+    "pr_open": {
+      "name": "autofix-pr-open",
+      "color": "1d76db",
+      "description": "已經有修正，等維護者確認"
+    },
+    "needs_info": {
+      "name": "needs-info",
+      "color": "d93f0b",
+      "description": "需要回報的人補充資訊"
+    },
+    "needs_maintainer": {
+      "name": "needs-maintainer",
+      "color": "b60205",
+      "description": "要維護者親自處理"
+    },
+    "diagnosis": {
+      "name": "autofix-diagnosis",
+      "color": "c5def5",
+      "description": "自動診斷的結果（只放在私人的地方）"
+    },
+    "target_color": "0e8a16",
+    "fixed_in_prefix": "fixed-in-",
+    "fixed_in_color": "0e8a16"
+  },
+  "comments": {
+    "marker": "<!-- feedback-autofix:{key} -->",
+    "pr_open": "已經做好一個修正，等維護者確認。確認之後會在新版裡更新，這裡會再通知。",
+    "needs_info": "照這則回報的內容還重現不出問題。可以在這裡直接回覆，補充完整的錯誤訊息、你按了哪些按鈕、在哪一個畫面嗎？回覆之後會自動再試一次。",
+    "needs_maintainer": "這個問題超出自動修正能處理的範圍，已經交給維護者親自處理。",
+    "no_target": "認不出這則回報是哪一個工具的，已經交給維護者親自處理。",
+    "failed": "自動修正這次沒有成功，已經交給維護者處理。",
+    "too_many": "這則回報已經自動試過好幾次，交給維護者處理。",
+    "daily_limit": "今天自動修正的名額用完了，維護者會另外安排。",
+    "fixed": "已經修好，包含在 {product} {version} 版。更新之後就有這個修正。",
+    "fixed_plain": "已經修好。更新到最新的版本就有這個修正。"
+  },
+  "targets": {
+    "pr-review": {
+      "label": "skill:pr-review",
+      "approval": "once_per_person",
+      "product": "forge-git-flow",
+      "version_file": "plugins/forge-git-flow/.claude-plugin/plugin.json",
+      "form": "pr-review-report.yml"
+    }
+  }
+}
