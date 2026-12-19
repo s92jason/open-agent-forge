@@ -4251,7 +4251,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     var table = h('div', { class: 'storage-list report-list', role: 'table', 'aria-label': '我的回報', hidden: true });
     var listNote = h('p', { class: 'msg', 'aria-live': 'polite' });
     var refreshBtn = h('button', { class: 'link', type: 'button', text: '重新查' });
-    var loaded = false, loading = false;
+    var loaded = false, loading = false, again = null;
 
     function showPreview(res) {
       preview.textContent = '';
@@ -4318,11 +4318,13 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       if (error) listNote.append(' ', outLink(res.new_url, '到 GitHub 上看'));
     }
     function load(refresh) {
-      if (loading) return;
+      // 正在查時（例如剛打開分頁、還在等 GitHub）又要查：記下來，這一次查完再補查，不然剛加的、剛移除的不會出現在清單上
+      if (loading) { again = again || { refresh: false }; again.refresh = again.refresh || !!refresh; return; }
       loading = true;
       if (!loaded) { listNote.className = 'draft-note'; listNote.textContent = '查詢中…'; }
       loadFeedback(refresh).then(function (res) {
         loading = false;
+        if (again) { var next = again; again = null; load(next.refresh); }
         if (!res.ok) { listNote.className = 'msg error'; listNote.textContent = res.message || '讀不到我的回報。'; return; }
         loaded = true;
         renderList(res);

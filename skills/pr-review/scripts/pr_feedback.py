@@ -21,6 +21,7 @@ import platform
 import re
 import secrets
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -299,6 +300,10 @@ def save_reports(reports: List[Dict[str, Any]]) -> None:
     rs.write_json_atomic(feedback_dir() / REPORTS_FILE, {"schema_version": 1, "reports": reports})
 
 
+# 頁面會同時送好幾個請求（查進度、準備回報、移除）；先讀再整份寫回的地方都要排隊，不然後寫的會蓋掉先寫的
+_REPORTS_LOCK = threading.RLock()
+
+
 def _age_seconds(iso: Any, now: float) -> float:
     try:
         return now - datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
@@ -313,12 +318,13 @@ def _prune(reports: List[Dict[str, Any]], now: float) -> List[Dict[str, Any]]:
 
 def remove_report(report_id: str) -> bool:
     """從「我的回報」拿掉一則（只刪本機的紀錄，GitHub 上的 issue 不動）。"""
-    reports = load_reports()
-    kept = [r for r in reports if r.get("id") != report_id]
-    if len(kept) == len(reports):
-        return False
-    save_reports(kept)
-    return True
+    with _REPORTS_LOCK:
+        reports = load_reports()
+        kept = [r for r in reports if r.get("id") != report_id]
+        if len(kept) == len(reports):
+            return False
+        save_reports(kept)
+        return True
 
 
 # --------------------------------------------------------------------------- 產生回報的網址
@@ -385,17 +391,18 @@ def build_report(*, repo_paths: Iterable[Path] = (), gitea_version: Optional[str
         "environment": environment_text(gitea_version),
         "error": error_text,
     }
-    reports = _prune(load_reports(), moment)
-    reuse = next((r for r in reports if not r.get("issue") and _age_seconds(r.get("created_at"), moment) < REUSE_SECONDS
-                  and r.get("error_at") == (error or {}).get("at")), None)
-    report_id = str(reuse["id"]) if reuse else new_report_id(spec)
+    with _REPORTS_LOCK:
+        reports = _prune(load_reports(), moment)
+        reuse = next((r for r in reports if not r.get("issue") and _age_seconds(r.get("created_at"), moment) < REUSE_SECONDS
+                      and r.get("error_at") == (error or {}).get("at")), None)
+        report_id = str(reuse["id"]) if reuse else new_report_id(spec)
+        if reuse is None:
+            reports.insert(0, {"id": report_id, "created_at": datetime.fromtimestamp(moment, timezone.utc).isoformat(timespec="seconds"),
+                               "where": where[:40], "error_at": (error or {}).get("at"), "issue": None, "url": None, "seen": None})
+        save_reports(reports)
     fields["report_id"] = report_id
     title = str(spec["title_prefix"])
     url, cut = issue_url(spec, fields, title)
-    if reuse is None:
-        reports.insert(0, {"id": report_id, "created_at": datetime.fromtimestamp(moment, timezone.utc).isoformat(timespec="seconds"),
-                           "where": where[:40], "error_at": (error or {}).get("at"), "issue": None, "url": None, "seen": None})
-    save_reports(reports)
     return {"ok": True, "report_id": report_id, "url": url, "truncated": cut, "fields": fields, "repo": spec["repo"]}
 
 
@@ -512,18 +519,18 @@ def report_statuses(*, force: bool = False, now: Optional[float] = None,
     items = (cache or {}).get("items") or {}
     result["error"] = (cache or {}).get("error") if cache else None
     result["checked_at"] = (cache or {}).get("fetched_at") or None
-    changed = False
+    updates: Dict[str, Dict[str, Any]] = {}
     for report in reports:
         item = items.get(report["id"])
         if item and (report.get("issue") != item.get("number") or report.get("url") != item.get("url")):
             report["issue"], report["url"] = item.get("number"), item.get("url")
-            changed = True
+            updates.setdefault(report["id"], {}).update(issue=item.get("number"), url=item.get("url"))
         last = report.get("last") if isinstance(report.get("last"), dict) else None
         if item is not None:
             status: Dict[str, Any] = status_of(item, spec, installed)
             if report.get("last") != status:
                 report["last"] = status
-                changed = True
+                updates.setdefault(report["id"], {})["last"] = status
         elif last and last.get("key") in ("fixed", "closed"):
             # 已經結束的不再查（或這一次沒查到）：用上次記下的，版本比較照現在裝的重算
             status = dict(last)
@@ -540,25 +547,31 @@ def report_statuses(*, force: bool = False, now: Optional[float] = None,
             "url": report.get("url") or search, **status,
             "unseen": status["key"] not in ("unknown", "not_found") and report.get("seen") != _seen_key(status),
         })
-    if changed:
-        save_reports(reports)
+    if updates:
+        # 去 GitHub 查的這段時間裡，可能有人加了或移除了回報：重新讀一次，只把查到的進度寫進去，不整份蓋回去
+        with _REPORTS_LOCK:
+            latest = load_reports()
+            for report in latest:
+                report.update(updates.get(report["id"], {}))
+            save_reports(latest)
     return result
 
 
 def mark_seen(statuses: List[Dict[str, Any]]) -> None:
     """使用者打開了「我的回報」：記下每一則現在的進度，之後有變才再提示。"""
     by_id = {row["id"]: row for row in statuses if isinstance(row, dict) and row.get("id")}
-    reports = load_reports()
-    changed = False
-    for report in reports:
-        row = by_id.get(report["id"])
-        if row and row.get("key") not in ("unknown", "not_found"):
-            key = _seen_key(row)
-            if report.get("seen") != key:
-                report["seen"] = key
-                changed = True
-    if changed:
-        save_reports(reports)
+    with _REPORTS_LOCK:
+        reports = load_reports()
+        changed = False
+        for report in reports:
+            row = by_id.get(report["id"])
+            if row and row.get("key") not in ("unknown", "not_found"):
+                key = _seen_key(row)
+                if report.get("seen") != key:
+                    report["seen"] = key
+                    changed = True
+        if changed:
+            save_reports(reports)
 
 
 def has_unseen() -> bool:
