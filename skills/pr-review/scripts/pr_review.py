@@ -20,7 +20,7 @@
                        不接受參數、環境變數或管線
   remove-token <網址>  移除某一台 Gitea 的 token 與設定
   cleanup <pr>   移除 worktree 與暫存；加 --purge 連長期狀態與私有 ref 一起刪
-  report         產生「回報問題」的連結：預先填好的 GitHub 表單（主機名與 owner／repo 已換成代稱），由使用者看過再送出
+  report         頁面打不開時的「回報 pr-review 的 bug」：預先填好的 GitHub 表單（名稱已換成代稱），由使用者看過再送出
 
 出錯時會把錯誤記成「最近一次的錯誤」（回報時帶進表單）；review 服務起不來或程式本身出錯時，輸出多一個 ``report_url``。
 
@@ -180,6 +180,7 @@ def fail(message: str, *, report: bool = False, **extra: Any) -> NoReturn:
         link = feedback.report_url_or_none(repo_paths=_feedback_repo_paths(), where=CURRENT_COMMAND or "命令列")
         if link:
             extra["report_url"] = link
+            extra["report_note"] = feedback.FORM_TYPING_NOTE  # 表單上自己打的字不會換成代稱（§8.11）
     emit({"ok": False, "error": message, **extra})
     raise SystemExit(1)
 
@@ -1505,11 +1506,14 @@ def cmd_render(args: argparse.Namespace) -> None:
 # --------------------------------------------------------------------------- serve
 
 
-def _local_json(url: str, timeout: float = 2.0) -> Optional[Dict[str, Any]]:
-    """向本機的服務發一個 GET；不經過系統設定的 proxy。"""
+def _local_json(url: str, timeout: float = 2.0, control: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """向本機的服務發一個 GET（給了 ``control`` 時是帶控制金鑰的 POST）；不經過系統設定的 proxy。"""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    request = urllib.request.Request(url)
+    if control is not None:
+        request = urllib.request.Request(url, data=b"", headers={"X-Forge-Control": control})
     try:
-        with opener.open(url, timeout=timeout) as response:
+        with opener.open(request, timeout=timeout) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except Exception:  # noqa: BLE001 - 連不上就是沒有在執行
         return None
@@ -1531,7 +1535,7 @@ def code_version() -> str:
 
 
 def _running_server(state_dir: Path, number: int) -> Optional[Dict[str, Any]]:
-    """這個 PR 的 review 服務還在執行時，回傳它的資訊（pid、port、金鑰，以及它回報的程式指紋 ``code``）。"""
+    """這個 PR 的 review 服務還在執行時，回傳它的資訊（pid、port、控制金鑰，以及它回報的程式指紋 ``code``）。"""
     info = rs.read_json(state_dir / SERVER_FILE)
     if not isinstance(info, dict) or not isinstance(info.get("port"), int):
         return None
@@ -1651,7 +1655,7 @@ def _serve_foreground(repo: Path, number: int, state_dir: Path, idle_seconds: fl
         project_id=project_id, ask_inputs=inputs, on_use=used, storage=storage, projects=project_rows,
         schedule=schedule, repo_root=repo,
     )
-    server, key = make_server(service, 0, idle_seconds, code_version())
+    server, control = make_server(service, 0, idle_seconds, code_version())
 
     def stop(*_: Any) -> None:
         raise KeyboardInterrupt()
@@ -1661,7 +1665,7 @@ def _serve_foreground(repo: Path, number: int, state_dir: Path, idle_seconds: fl
     cfg.write_private(
         info_path,
         json.dumps(
-            {"pid": os.getpid(), "port": server.server_address[1], "key": key, "started_at": rs.now_iso(), "repo_root": str(repo)}
+            {"pid": os.getpid(), "port": server.server_address[1], "control": control, "started_at": rs.now_iso(), "repo_root": str(repo)}
         ),
     )
     try:
@@ -1717,7 +1721,12 @@ def cmd_serve(args: argparse.Namespace) -> None:
     assert info is not None
 
     url = f"http://127.0.0.1:{info['port']}/"
-    entry = f"{url}?k={info['key']}"
+    # 網址上的入口用一次就失效，所以每次開頁面都向服務要一個新的（沿用執行中的服務時也一樣）
+    given = _local_json(f"{url}api/entry", control=str(info.get("control") or ""))
+    if not given or not given.get("entry"):
+        fail("review 服務沒有回應，請再執行一次。", report=True, log=str(state_dir / "server.log"))
+    assert given is not None
+    entry = f"{url}?k={given['entry']}"
     opened = False
     if not args.no_open:
         opener = "open" if sys.platform == "darwin" else "xdg-open"
@@ -3168,14 +3177,14 @@ def build_parser() -> argparse.ArgumentParser:
     cleanup_cmd.set_defaults(func=cmd_cleanup)
 
     report = sub.add_parser(
-        "report", help="產生「回報問題」的連結：預先填好的 GitHub 表單，由使用者看過再送出（不送出任何東西）。"
+        "report", help="頁面打不開時的回報連結：預先填好的 GitHub 表單，由使用者看過再送出（不送出任何東西）。"
     )
     report.set_defaults(func=cmd_report)
     return parser
 
 
 def cmd_report(_args: argparse.Namespace) -> None:
-    """產生回報的連結（和頁面的「回報問題」是同一個產生器）。只寫這台電腦上的回報編號，不連網。"""
+    """頁面打不開時的回報連結（頁面上請用「回報 pr-review 的 bug」：先看過會公開的內容）。只寫這台電腦上的回報編號，不連網。"""
     emit(feedback.build_report(repo_paths=_feedback_repo_paths(), where="命令列"))
 
 
@@ -3198,7 +3207,7 @@ def main() -> int:
         feedback.record_error(detail, CURRENT_COMMAND or "命令列")
         link = feedback.report_url_or_none(repo_paths=_feedback_repo_paths(), where=CURRENT_COMMAND or "命令列")
         emit({"ok": False, "error": f"pr-review 的程式出錯了：{exc.__class__.__name__}: {exc}", "cause": "crash",
-              **({"report_url": link} if link else {})})
+              **({"report_url": link, "report_note": feedback.FORM_TYPING_NOTE} if link else {})})
         return 1
     return 0
 

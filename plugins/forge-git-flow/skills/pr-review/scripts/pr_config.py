@@ -163,6 +163,38 @@ def _load_preferences() -> Dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+# 「回報 pr-review 的 bug」側欄：推開之後 PR 的內容至少要這麼寬（px）才把內容往左推，不到就蓋在內容右邊。
+# 頁面自己在 901px 寬時內容是 649px，所以 640 是它本來就接受的寬度（規格 §3.2）。因人而異，可以在 preferences.json 改
+DEFAULT_REPORT_MIN_CONTENT = 640
+REPORT_MIN_CONTENT_RANGE = (400, 2000)
+
+
+def report_panel_min_content() -> int:
+    """側欄推開內容的門檻（``preferences.json`` 的 ``report_panel.min_content_width``）；沒設或不合理時用預設值。"""
+    raw = _load_preferences().get("report_panel")
+    value = raw.get("min_content_width") if isinstance(raw, dict) else None
+    low, high = REPORT_MIN_CONTENT_RANGE
+    if isinstance(value, int) and not isinstance(value, bool) and low <= value <= high:
+        return value
+    return DEFAULT_REPORT_MIN_CONTENT
+
+
+# 登入 GitHub 之後，這台電腦一天最多直接送出幾則回報。擋的是頁面出錯一直送；正常一天不會寫到這麼多。
+# 可以在 preferences.json 的 report_panel.daily_limit 改
+DEFAULT_REPORT_DAILY_LIMIT = 5
+REPORT_DAILY_LIMIT_RANGE = (1, 50)
+
+
+def report_daily_limit() -> int:
+    """一天最多直接送出幾則回報；沒設或不合理時用預設值。"""
+    raw = _load_preferences().get("report_panel")
+    value = raw.get("daily_limit") if isinstance(raw, dict) else None
+    low, high = REPORT_DAILY_LIMIT_RANGE
+    if isinstance(value, int) and not isinstance(value, bool) and low <= value <= high:
+        return value
+    return DEFAULT_REPORT_DAILY_LIMIT
+
+
 def load_theme() -> str:
     """review 頁面的主題：``"auto"``（跟隨系統）、``"light"`` 或 ``"dark"``；沒存過或內容不認得時是 ``"auto"``。
 

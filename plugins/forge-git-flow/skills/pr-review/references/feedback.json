@@ -1,9 +1,16 @@
 {
   "schema_version": 2,
-  "about": "「回報問題」與「我的回報」自己執行時要的約定：組表單網址、認出自己的回報、把標籤翻成進度。plugin 會單獨安裝，所以這一份跟著 plugin 走；和公開庫的表單、私人庫自動修的設定（scripts/feedback-autofix.json）重複的部分由 repo 級的測試檢查一致。",
+  "about": "「回報 pr-review 的 bug」與「我回報過的」自己執行時要的約定：組表單網址、登入 GitHub 用的 client ID、必填的欄位、認出自己的回報、把標籤翻成進度、頁面上給同事看的說明。plugin 會單獨安裝，所以這一份跟著 plugin 走；和公開庫的表單、私人庫自動修的設定（.github/feedback-autofix.json、scripts/feedback/engine.json）重複的部分由 repo 級的測試檢查一致。",
   "repo": "s92jason/open-agent-forge",
   "plugin": {
     "name": "forge-git-flow"
+  },
+  "github_app": {
+    "about": "登入 GitHub 之後在頁面上直接送出。client_id 是公開的值，這個 App 只裝在上面的 repo；把 repo 換成自己的時候，client_id 也要換成自己的 App，或清空（空的時候頁面上沒有登入，只有表單）。refuse_writers：改得動公開庫的帳號不保存登入，請他用表單（公開庫的放行確定認得出「透過這個 App 貼的標籤」之後才可以改成 false）。",
+    "client_id": "Iv23li0SnbN6vUPgJA6F",
+    "refuse_writers": true,
+    "signup_url": "https://github.com/signup",
+    "revoke_url": "https://github.com/settings/apps/authorizations"
   },
   "template": "pr-review-report.yml",
   "title_prefix": "[pr-review] ",
@@ -18,9 +25,12 @@
     "steps": {"label": "做了什麼"},
     "expected": {"label": "預期的結果"},
     "actual": {"label": "實際的結果"},
-    "error": {"label": "錯誤訊息"},
+    "error": {"label": "錯誤訊息", "code": "text"},
     "report_id": {"label": "回報編號"}
   },
+  "required": ["title", "steps", "actual"],
+  "level_note": "小問題會由維護者放行後自動修正；第一次回報要等維護者看過。",
+  "needs_info_note": "照這則回報的內容還重現不出問題。可以補充完整的錯誤訊息、你按了哪些按鈕、在哪一個畫面嗎？",
   "labels": {
     "target": "skill:pr-review",
     "running": "autofix-running",

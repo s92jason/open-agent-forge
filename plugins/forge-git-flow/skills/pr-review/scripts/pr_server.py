@@ -3,8 +3,9 @@
 
 設計上的幾條界線：
 
-- **只聽 127.0.0.1**，而且每次啟動產生一把金鑰：頁面要帶著金鑰開啟一次（換成 HttpOnly cookie），
-  之後的寫入請求還要帶自訂標頭並通過 Host／Origin 檢查，其他網頁無法代替使用者呼叫。
+- **只聽 127.0.0.1**，三把金鑰各做一件事（:class:`_Keys`）：網址上的入口用一次就失效、換成 HttpOnly 的 cookie；
+  cookie 的金鑰只在記憶體裡，不寫進檔案也不出現在網址；命令列要新的入口時用另一把控制金鑰（``server.json``，0600）。
+  寫入的請求還要帶自訂標頭、通過 Host 檢查，而且一定要有相符的 ``Origin``，其他網頁無法代替使用者呼叫。
 - **token 不進瀏覽器**：送出 review 由這個服務代為呼叫 Gitea，頁面只知道「有沒有連上」。
 - **寫入 Gitea 只發生在使用者按下頁面上的按鈕時**：留言先存成本機的草稿，按「送出」才成為一份 review，
   送出前頁面會列出全部內容；「解決討論／重新開啟」則是按下去就生效，可以隨時改回來。
@@ -12,8 +13,10 @@
 - 草稿、忽略的意見、「已看」與合併的結果存在 PR 的長期狀態目錄（``review.json``），關掉瀏覽器或換一輪都還在。
 - 「問 AI」（``/api/ai/*``）由 ``pr_ask.AskService`` 處理：回答只有使用者自己看得到，不會自己變成留言、也不會送到 Gitea。
   提問的回應是逐行的 JSON（``application/x-ndjson``），回答邊產生邊送；頁面關掉時服務會發現連線斷了，停止那次提問。
-- 「回報問題」與「我的回報」（``/api/feedback/*``）由 ``pr_feedback`` 處理：只產生預先填好的 GitHub 表單網址（由使用者自己送出），
-  以及不登入讀公開的 issue 看進度。這裡發生的錯誤（500）會記成「最近一次的錯誤」，回報時帶進表單。
+- 「回報 pr-review 的 bug」與「我回報過的」（``/api/feedback/*``）由 ``pr_feedback`` 處理：寫到一半的內容、
+  確認會公開的那一份（送出的一定是它）、預先填好的 GitHub 表單網址，以及看進度。登入 GitHub 的人可以直接在頁面上送出與回覆
+  （``pr_feedback_login``、``pr_feedback_send``）；頁面只看得到帳號名稱，憑證不離開服務。
+  這裡發生的錯誤（500）會記下來並回傳編號，頁面的「回報這個錯誤」帶上那一筆。
 """
 from __future__ import annotations
 
@@ -32,6 +35,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pr_config as cfg
 import pr_feedback as feedback
+import pr_feedback_login as github_login
+import pr_feedback_send as feedback_send
 import pr_state as rs
 from pr_ask import AskService, ClientGone
 from pr_ai_types import CancelToken
@@ -74,6 +79,8 @@ REMOTE_TTL_SECONDS = 60.0
 MAX_REQUEST_BYTES = 1_000_000
 MAX_COMMENT_CHARS = 20_000
 DEFAULT_IDLE_SECONDS = 12 * 3600
+# 還沒用過的入口最多留幾個（每次要開頁面給一個，沒打開的會留著）；滿了就丟掉最舊的
+MAX_ENTRIES = 20
 # 頁面有請求時通知「這個 PR 剛被用過」的間隔（暫存清理看「幾天沒開」用，一小時記一次就夠）
 TOUCH_SECONDS = 3600.0
 
@@ -201,7 +208,7 @@ class ReviewService:
         ``storage(action)`` 是設定的「暫存空間」：``"status"`` 回傳現在的樣子，``"clean"`` 照規則清一次；
         ``projects`` 回傳用過的每個專案（``[{"id", "name", "path"}]``），設定的「每個專案問哪一家」用；
         ``schedule(action, payload)`` 是設定的「排程預先分析」：``status``、``save``、``run``（現在試跑一次）、``project``；
-        ``repo_root`` 是這個專案的資料夾，「回報問題」用它認出要換成代稱的 owner／repo 與路徑。"""
+        ``repo_root`` 是這個專案的資料夾，「回報 pr-review 的 bug」用它認出要換成代稱的 owner／repo 與路徑。"""
         self._remember = remember
         self._repo_root = repo_root
         self._schedule = schedule
@@ -461,6 +468,10 @@ class ReviewService:
         data["storage"] = self._storage_settings()
         data["schedule"] = {"available": self._schedule is not None}
         data["feedback"] = feedback.page_state()
+        if data["feedback"].get("available"):
+            # 頁面一打開就要的約定（必填、欄位名稱、等級的說明、要補充資訊時那一句）與側欄推開內容的門檻
+            data["feedback"].update(contract=feedback.page_contract(), min_content_width=cfg.report_panel_min_content(),
+                                    github=github_login.state())
         return self._render(data)
 
     def _storage_settings(self) -> Dict[str, Any]:
@@ -548,41 +559,161 @@ class ReviewService:
             "prerun_defaults": {"limit": cfg.DEFAULT_PRERUN_LIMIT, "max_limit": cfg.MAX_PRERUN_LIMIT},
         }
 
-    # ------------------------------------------------------------------ 回報問題、我的回報
+    # ------------------------------------------------------------------ 回報 pr-review 的 bug、我回報過的
 
     def repo_paths(self) -> List[Path]:
         """這個專案的資料夾（回報時用來認出要換成代稱的名稱）；不知道時是空的。"""
         return [self._repo_root] if self._repo_root else []
 
-    def feedback_new(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
-        """「回報問題」：產生回報編號與預先填好的 GitHub 表單網址，並回傳表單會帶上的內容給頁面先看。不送出任何東西。"""
-        version = next((v for v in self._versions.values() if v), None)
-        return feedback.build_report(repo_paths=self.repo_paths(), gitea_version=version, where="review 頁面")
+    @property
+    def state_dir(self) -> Path:
+        """這個 PR 的長期狀態資料夾（回報時遮蔽的範圍包含它）。"""
+        return self._state_dir
+
+    def _feedback_context(self) -> Dict[str, Any]:
+        """遮蔽要的範圍：這個 PR 的長期狀態（分支、標題、作者、改過的檔案由 ``pr_feedback`` 從這裡讀），
+        登入 Gitea 的帳號（只在記憶體裡），以及這個專案的資料夾。草稿編輯過的其他 PR 由 ``pr_feedback`` 自己從草稿讀。"""
+        remote = self._remote_cache or {}
+        user = ((remote.get("connection") or {}).get("user")) or ""
+        # Gitea 的帳號：登入的人，加上在這個 PR 留過言的人（作者由 pr_feedback 從長期狀態讀）
+        people = {str(user)} if user else set()
+        people.update(str(item.get("user")) for item in remote.get("comments") or [] if isinstance(item, dict) and item.get("user"))
+        return {"repo_paths": self.repo_paths(), "state_dir": str(self._state_dir),
+                "names": {"person": sorted(people)} if people else {},
+                "gitea_version": next((v for v in self._versions.values() if v), None)}
+
+    def _draft_reply(self, result: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
+        """草稿的版本號對不上（別的分頁改過）：附上最新的草稿，頁面換成它。"""
+        if result.get("conflict") and isinstance(result.get("draft"), dict):
+            result = {**result, "draft": feedback.draft_view(result["draft"], context)}
+        return result
+
+    def feedback_state(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        """打開側欄、分頁重新看得見時：寫到一半的內容、在哪一步、一定會附上的版本與環境、最近的錯誤（換過代稱的那一版）、
+        入口的兩個數，以及頁面要的約定（必填、欄位名稱、等級的說明）。"""
+        context = self._feedback_context()
+        return {"ok": True, "draft": feedback.draft_view(feedback.load_draft(), context), "entry": feedback.page_state(),
+                "contract": feedback.page_contract(), "github": github_login.state()}
+
+    def feedback_draft(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """存寫到一半的內容、回到第 1 步、換成「回報這個錯誤」的那一筆、再寫一則。帶上次讀到的版本號，對不上就不存。"""
+        context = self._feedback_context()
+        patch = {key: payload[key] for key in ("fields", "attach_error", "error_ref", "step", "reset") if key in payload}
+        base = payload.get("base") if isinstance(payload.get("base"), int) else None
+        result = feedback.update_draft(patch, base, state_dir=context["state_dir"])
+        if not result.get("ok"):
+            return self._draft_reply(result, context)
+        draft = result["draft"]
+        changed = "error_ref" in patch or patch.get("reset") is True or patch.get("step") == "write"
+        return {"ok": True, "version": draft["version"], "step": draft["step"],
+                **({"draft": feedback.draft_view(draft, context)} if changed else {})}
+
+    def feedback_preview(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """第 2 步：照送出的樣子產生一份（記在草稿裡，編號是全文的 sha256），回傳給頁面顯示。"""
+        context = self._feedback_context()
+        base = payload.get("base") if isinstance(payload.get("base"), int) else None
+        return self._draft_reply(feedback.preview(base, context), context)
+
+    def feedback_toggle(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """「不是，改回來」「換成代稱」：這個字換不換，預覽與編號重新產生。"""
+        return feedback.toggle_name(str(payload.get("key") or ""), str(payload.get("preview") or ""), self._feedback_context())
+
+    def feedback_send(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """送出剛才顯示的那一份（頁面只傳編號）：存進回報清單、清掉草稿，回傳 GitHub 表單的網址。不替使用者送出。"""
+        return feedback_send.send_by_form(str(payload.get("preview") or ""), self._feedback_context())
+
+    def feedback_unsend(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """第 3 步的「回去修改」：把那一份放回草稿、回到第 1 步，移除那一則還沒送出的。"""
+        context = self._feedback_context()
+        base = payload.get("base") if isinstance(payload.get("base"), int) else None
+        result = feedback.unsend(str(payload.get("report") or ""), base)
+        if result.get("ok"):
+            return {"ok": True, "draft": feedback.draft_view(result["draft"], context)}
+        return self._draft_reply(result, context)
+
+    def feedback_copy(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """「複製」：預覽過的那一份裡某一欄的字（只認預覽的編號）。"""
+        return feedback.copy_text(str(payload.get("preview") or ""), str(payload.get("field") or ""))
+
+    def feedback_reply(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """要補充資訊時的回覆：照貼到 GitHub 的樣子產生一份（遮過、換過代稱）。"""
+        return feedback.reply_preview(str(payload.get("report") or ""), str(payload.get("text") or ""), self._feedback_context())
+
+    def feedback_reply_toggle(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """回覆的「不是，改回來」「換成代稱」。"""
+        return feedback.reply_toggle(str(payload.get("report") or ""), str(payload.get("key") or ""),
+                                     str(payload.get("preview") or ""), self._feedback_context())
+
+    def feedback_reply_copy(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """「複製回覆，到 GitHub 上貼上」：預覽過的那一份回覆與那一則的網址（只認預覽的編號）。"""
+        return feedback.reply_copy(str(payload.get("report") or ""), str(payload.get("preview") or ""))
 
     def feedback_status(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """「我的回報」：每一則的進度。最多向 GitHub 發一個不登入的請求，結果快取幾分鐘；``refresh`` 是使用者按了「重新查」。"""
-        return feedback.report_statuses(force=payload.get("refresh") is True)
+        """「我回報過的」：每一則的進度，結果快取幾分鐘；``refresh`` 是使用者按了「重新查」。
+
+        登入 GitHub 的人用他的身分查（每小時 5000 次），沒登入的不登入查（同一個網路共用 60 次）。"""
+        who = github_login.logged_in()
+        result = feedback.report_statuses(force=payload.get("refresh") is True, who=who, opener=github_login.status_opener(),
+                                          events=github_login.issue_events if who else None)
+        return {**result, "github": github_login.state()}
+
+    # -- 登入 GitHub、直接送出（約定檔沒有 client ID 時，頁面不會叫到這些）
+
+    @staticmethod
+    def _with_login(result: Dict[str, Any]) -> Dict[str, Any]:
+        """附上登入現在的樣子：送到一半才發現登入過期時，頁面上的帳號也要跟著變。"""
+        return {**result, "github": github_login.state()}
+
+    def feedback_submit(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """「公開送出」：用登入的帳號送出剛才顯示的那一份（只認編號）。``check`` 是上次沒等到回應，只查有沒有送出去。"""
+        return self._with_login(feedback_send.send(str(payload.get("preview") or ""), self._feedback_context(),
+                                                   only_check=payload.get("check") is True, shown_as=str(payload.get("as") or "")))
+
+    def feedback_reply_send(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """「公開送出回覆」：用登入的帳號在那一則底下留言（只認預覽過的編號）。"""
+        result = feedback_send.reply(str(payload.get("report") or ""), str(payload.get("preview") or ""),
+                                     only_check=payload.get("check") is True, shown_as=str(payload.get("as") or ""))
+        return self._with_login({**result, "entry": feedback.page_state()})  # 回覆過的不再算進入口的「要你補充」
+
+    def feedback_login(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """開始登入：要一組驗證碼，或沿用還能用的那一組。``renew`` 是「換一組新的」。"""
+        try:
+            return {"ok": True, "github": github_login.start(renew=payload.get("renew") is True)}
+        except github_login.GitHubError as error:
+            return self._with_login({"ok": False, "problem": error.kind,
+                                     "message": github_login.START_PROBLEMS.get(error.kind, github_login.START_REFUSED)})
+
+    def feedback_login_poll(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        """登入頁開著時每隔幾秒問一次：使用者在 GitHub 上完成了沒。"""
+        return {"ok": True, "github": github_login.poll()}
+
+    def feedback_login_cancel(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        """登入頁的「回上一步」：這一組驗證碼不要了。"""
+        return {"ok": True, "github": github_login.cancel()}
+
+    def feedback_logout(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
+        """登出：刪掉這台電腦上的登入資料。"""
+        return {"ok": True, "github": github_login.logout()}
 
     def feedback_seen(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """使用者看過了「我的回報」：記下每一則現在的進度，之後有變才再提示。"""
+        """使用者看過了「我回報過的」：記下每一則現在的進度，有結果的之後不再出現在入口上。"""
         rows = payload.get("reports")
         feedback.mark_seen(rows if isinstance(rows, list) else [])
-        return {"ok": True}
+        return {"ok": True, "entry": feedback.page_state()}
 
     def feedback_remove(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """從「我的回報」拿掉一則（只刪這台電腦的紀錄，GitHub 上的 issue 不動）。"""
+        """從「我回報過的」拿掉一則（只刪這台電腦的紀錄，GitHub 上的 issue 不動）。"""
         report_id = str(payload.get("id") or "")
         if not feedback.remove_report(report_id):
             return {"ok": False, "message": "找不到這一則。"}
         return {"ok": True}
 
     def feedback_error(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """頁面上的程式出錯（JavaScript 的例外）：記成最近一次的錯誤，回報時帶進表單。"""
-        message = str(payload.get("message") or "")[:2000]
-        where = str(payload.get("where") or "")[:200]
-        if message:
-            feedback.record_error(f"{message}\n{where}".strip(), "review 頁面")
-        return {"ok": True}
+        """頁面上的程式出錯（JavaScript 的例外）：記成最近的錯誤，回報時帶進去。回傳它的編號。"""
+        message = feedback.redact_then_cut(str(payload.get("message") or ""), 2000)
+        where = feedback.redact_then_cut(str(payload.get("where") or ""), 200)
+        ref = feedback.record_error(f"{message}\n{where}".strip(), "review 頁面") if message else None
+        return {"ok": True, "ref": ref}
 
     # ------------------------------------------------------------------ 使用者的操作
 
@@ -1195,14 +1326,45 @@ class ReviewService:
 # --------------------------------------------------------------------------- HTTP 層
 
 
+class _Keys:
+    """服務的三把金鑰。網址會留在瀏覽器的歷史、對話與行程清單裡，所以網址上的那一把不能和 cookie 是同一把。
+
+    - ``session``：cookie 的值。只在記憶體裡，服務重開就換新
+    - ``control``：命令列要新的入口時用（``/api/entry``），存在 ``server.json``
+    - 入口（:meth:`new_entry`）：網址的 ``?k=``，用過一次就失效
+    """
+
+    def __init__(self) -> None:
+        self.session = secrets.token_urlsafe(24)
+        self.control = secrets.token_urlsafe(24)
+        self._entries: List[str] = []
+        self._lock = threading.Lock()
+
+    def new_entry(self) -> str:
+        entry = secrets.token_urlsafe(24)
+        with self._lock:
+            self._entries = [*self._entries, entry][-MAX_ENTRIES:]
+        return entry
+
+    def use_entry(self, given: str) -> bool:
+        """這個入口能不能用；能用的話當場作廢。同一個入口同時來兩次，只有一次會過。"""
+        with self._lock:
+            found = next((entry for entry in self._entries if hmac.compare_digest(given.encode(), entry.encode())), None)
+            if found is None:
+                return False
+            self._entries.remove(found)
+            return True
+
+
 def make_server(
     service: ReviewService, port: int = 0, idle_seconds: float = DEFAULT_IDLE_SECONDS, code: str = ""
 ) -> Tuple[ThreadingHTTPServer, str]:
-    """建立只聽 127.0.0.1 的 HTTP 服務，回傳 ``(server, 金鑰)``。閒置超過 ``idle_seconds`` 會自己關掉。
+    """建立只聽 127.0.0.1 的 HTTP 服務，回傳 ``(server, 控制金鑰)``。閒置超過 ``idle_seconds`` 會自己關掉。
 
+    控制金鑰只能用來要新的入口（``POST /api/entry``），不能拿來呼叫其他的端點。
     ``code`` 是這個行程載入的程式的指紋，由 ``/api/ping`` 回報，讓 ``serve`` 分辨執行中的服務是不是舊版。
     """
-    key = secrets.token_urlsafe(24)
+    keys = _Keys()
     actions: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
         "/api/decision": service.set_decision,
         "/api/draft": service.save_draft,
@@ -1235,13 +1397,32 @@ def make_server(
         "/api/ai/files": service.ai.files,
         "/api/ai/stop": service.ai_stop,
         "/api/ai/delete": service.ai_delete,
-        # 回報問題與我的回報：產生表單網址、看進度、記下看過了、拿掉一則、記下頁面上的錯誤
-        "/api/feedback/new": service.feedback_new,
+        # 回報 pr-review 的 bug：寫到一半的內容、第 2 步的那一份、改回來、送出（給表單網址）、回去修改、複製；
+        # 我回報過的：看進度、記下看過了、拿掉一則、回覆；記下頁面上的錯誤
+        "/api/feedback/state": service.feedback_state,
+        "/api/feedback/draft": service.feedback_draft,
+        "/api/feedback/preview": service.feedback_preview,
+        "/api/feedback/toggle": service.feedback_toggle,
+        "/api/feedback/send": service.feedback_send,
+        "/api/feedback/unsend": service.feedback_unsend,
+        "/api/feedback/copy": service.feedback_copy,
+        "/api/feedback/reply": service.feedback_reply,
+        "/api/feedback/reply/toggle": service.feedback_reply_toggle,
+        "/api/feedback/reply/copy": service.feedback_reply_copy,
         "/api/feedback/status": service.feedback_status,
         "/api/feedback/seen": service.feedback_seen,
         "/api/feedback/remove": service.feedback_remove,
         "/api/feedback/error": service.feedback_error,
+        # 登入 GitHub 之後直接公開送出與回覆：會送東西到 GitHub，所以只收從這個頁面來的（一定要有相符的 Origin，見 do_POST）
+        "/api/feedback/submit": service.feedback_submit,
+        "/api/feedback/reply/send": service.feedback_reply_send,
+        "/api/feedback/login": service.feedback_login,
+        "/api/feedback/login/poll": service.feedback_login_poll,
+        "/api/feedback/login/cancel": service.feedback_login_cancel,
+        "/api/feedback/logout": service.feedback_logout,
     }
+    login_paths = {"/api/feedback/submit", "/api/feedback/reply/send", "/api/feedback/login", "/api/feedback/login/poll",
+                   "/api/feedback/login/cancel", "/api/feedback/logout"}
     # 回應是逐行的 JSON、邊產生邊送的端點
     streams: Dict[str, Callable[[Dict[str, Any], Callable[[Dict[str, Any]], None], CancelToken], None]] = {
         "/api/ai/ask": service.ai_ask,
@@ -1262,8 +1443,8 @@ def make_server(
             return self.headers.get("Host", "") in (f"127.0.0.1:{self._port()}", f"localhost:{self._port()}")
 
         def _origin_ok(self) -> bool:
-            origin = self.headers.get("Origin")
-            return origin is None or origin in (f"http://127.0.0.1:{self._port()}", f"http://localhost:{self._port()}")
+            """寫入的請求一定要有相符的 ``Origin``：瀏覽器的 POST 一定會帶，沒有帶的就不是從這個頁面來的。"""
+            return self.headers.get("Origin") in (f"http://127.0.0.1:{self._port()}", f"http://localhost:{self._port()}")
 
         def _cookie_name(self) -> str:
             return f"forge_pr_{self._port()}"
@@ -1271,7 +1452,7 @@ def make_server(
         def _authed(self) -> bool:
             for part in self.headers.get("Cookie", "").split(";"):
                 name, _, value = part.strip().partition("=")
-                if name == self._cookie_name() and hmac.compare_digest(value, key):
+                if name == self._cookie_name() and hmac.compare_digest(value.encode(), keys.session.encode()):
                     return True
             return False
 
@@ -1286,6 +1467,9 @@ def make_server(
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
+            # 不讓別的網頁把這一頁嵌進去：同一台電腦的別的連接埠算同一個網站，cookie 會帶上，蓋一層就能騙人按到送出
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
             for name, value in (extra or {}).items():
                 self.send_header(name, value)
             self.end_headers()
@@ -1377,18 +1561,24 @@ def make_server(
                 return
             parsed = urllib.parse.urlsplit(self.path)
             if parsed.path == "/api/ping":
+                # 不用驗證，所以只回這四項：``serve`` 靠 PR 編號與程式指紋認出執行中的服務（裝在別處的舊版也是），
+                # 少回的話舊版會以為沒有服務、再開一個，兩個行程同時寫同一份草稿。登入、帳號、回報的事都不能放進來
                 self._json(200, {"ok": True, "service": SERVICE_NAME, "pr": service.number, "code": code})
                 return
             if parsed.path in ("/", "/index.html"):
                 given = urllib.parse.parse_qs(parsed.query).get("k", [""])[0]
                 if given:
-                    if not hmac.compare_digest(given, key):
-                        self._text(403, "這個連結已經失效，請回到對話重新開啟 review 頁面。")
+                    if not keys.use_entry(given):
+                        if self._authed():
+                            # 用過的入口再開一次（按了對話裡的舊連結、瀏覽器預先載入過一次）：這個瀏覽器已經有 cookie，直接進頁面
+                            self._send(302, b"", "text/plain; charset=utf-8", {"Location": "/"})
+                            return
+                        self._text(403, "這個連結已經用過或失效了，請回到對話重新開啟 review 頁面。")
                         return
                     # 用 Lax 不用 Strict：Safari 把休眠的分頁叫回來時是「從歷史紀錄載入」，這種載入不送 Strict 的 cookie
                     # （WebKit bug 232666），頁面就會被當成沒登入。Lax 只跟著頂層的 GET 導覽送出；會改東西的請求都是 POST，
                     # 另外有 Origin 與 X-Forge-Request 兩道檢查，所以跨站偽造的請求仍然進不來。
-                    cookie = f"{self._cookie_name()}={key}; HttpOnly; SameSite=Lax; Path=/"
+                    cookie = f"{self._cookie_name()}={keys.session}; HttpOnly; SameSite=Lax; Path=/"
                     self._send(302, b"", "text/plain; charset=utf-8", {"Location": "/", "Set-Cookie": cookie})
                     return
                 if not self._authed():
@@ -1398,10 +1588,12 @@ def make_server(
                     self._send(200, service.page().encode("utf-8"), "text/html; charset=utf-8")
                 except Exception as exc:  # noqa: BLE001 - 把原因顯示在頁面上
                     feedback.record_error(f"頁面產生失敗：{exc.__class__.__name__}: {exc}", "review 服務")
-                    # 頁面打不開就按不到「回報問題」：在這裡直接給同一條回報連結
-                    link = feedback.report_url_or_none(repo_paths=service.repo_paths(), where="review 頁面")
-                    extra = f"\n\n要回報這個問題，請打開這個連結，在 GitHub 上看過內容再送出：\n{link}" if link else ""
-                    self._text(500, f"頁面產生失敗：{exc}{extra}")
+                    # 頁面打不開就按不到「回報 pr-review 的 bug」：在這裡直接給回報連結（沒有第 2 步，看起來像內部的名稱直接換掉）
+                    link = feedback.report_url_or_none(repo_paths=service.repo_paths(), where="review 頁面",
+                                                       state_dirs=[str(service.state_dir)])
+                    extra = (f"\n\n要回報這個問題，請打開這個連結，在 GitHub 上看過內容再送出：\n{link}\n{feedback.FORM_TYPING_NOTE}"
+                             if link else "")
+                    self._text(500, f"頁面產生失敗：{feedback.redact_then_cut(str(exc), 500)}{extra}")
                 return
             if parsed.path == "/api/live":
                 # Lax 的 cookie 會跟著別的網站發起的頂層導覽送來，所以讀資料的 GET 也要有頁面才會加的自訂標頭
@@ -1422,7 +1614,17 @@ def make_server(
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path == "/api/entry":
+                # 命令列要一個新的入口（服務已經在執行、要再開一次頁面）。認的是控制金鑰，不是 cookie
+                given = self.headers.get("X-Forge-Control", "")
+                if not (self._host_ok() and hmac.compare_digest(given.encode(), keys.control.encode())):
+                    self._json(403, {"ok": False, "message": "拒絕存取。"})
+                    return
+                self._json(200, {"ok": True, "entry": keys.new_entry()})
+                return
             action = actions.get(parsed.path)
+            if parsed.path in login_paths and github_login.client_id() is None:
+                action = None  # 沒有登入這個功能：這幾個端點和不存在一樣
             if not (self._host_ok() and self._origin_ok() and self._authed()) or self.headers.get("X-Forge-Request") != "1":
                 self._json(403, {"ok": False, "message": "拒絕存取。"})
                 return
@@ -1448,8 +1650,9 @@ def make_server(
             try:
                 self._json(200, action(payload))
             except Exception as exc:  # noqa: BLE001 - 把原因回給頁面，服務本身繼續運作
-                feedback.record_error(f"{parsed.path}：{exc.__class__.__name__}: {exc}", "review 服務")
-                self._json(500, {"ok": False, "message": f"發生錯誤：{exc}"})
+                # 沒預期到的錯誤：記下來並回傳編號，頁面在錯誤訊息下面放「回報這個錯誤」，帶上的就是這一筆
+                ref = feedback.record_error(f"{parsed.path}：{exc.__class__.__name__}: {exc}", "review 服務")
+                self._json(500, {"ok": False, "message": f"發生錯誤：{feedback.redact_then_cut(str(exc), 500)}", "error_ref": ref})
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True
@@ -1463,4 +1666,4 @@ def make_server(
                 return
 
     threading.Thread(target=watchdog, daemon=True).start()
-    return server, key
+    return server, keys.control
