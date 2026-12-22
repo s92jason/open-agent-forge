@@ -1,5 +1,5 @@
-name: pr-review 回報問題
-description: 回報 pr-review 的問題。從 review 頁面的「回報問題」打開時，大部分欄位已經填好了。
+name: 回報 pr-review 的 bug
+description: 回報 pr-review 自己的 bug。從 review 頁面的「回報 pr-review 的 bug」打開時，內容已經填好、名稱已經換成代稱。
 title: "[pr-review] "
 labels: ["skill:pr-review"]
 body:
@@ -54,4 +54,4 @@ body:
     id: report_id
     attributes:
       label: 回報編號
-      description: 頁面自動產生，用來在「我的回報」認出這一則。不用改。
+      description: 頁面自動產生，用來在「我回報過的」認出這一則。不用改。

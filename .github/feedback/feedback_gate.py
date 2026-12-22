@@ -33,6 +33,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -45,6 +46,9 @@ SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
 # issue 所在的 repo 讀的設定（install 產生），放在這個檔的旁邊
 PUBLIC_CONFIG = "feedback.json"
 APPROVALS = ("once_per_person", "every_issue")
+# 回報編號前綴後面的樣子（和頁面產生的一樣，例如 PRR-AB12-CD34）
+REPORT_ID_REST = r"[A-Z0-9]{4}-[A-Z0-9]{4}"
+NOT_BY_HAND = "放行的標籤不是維護者自己在 GitHub 上貼的（透過 App 貼的不算），請拿掉再貼一次"
 
 
 # --------------------------------------------------------------------------- 約定
@@ -97,6 +101,18 @@ def targets_of(labels: List[str], contract: Dict[str, Any]) -> List[str]:
     return [key for key in (contract.get("targets") or {}) if key in found]
 
 
+def target_by_report_id(issue: Dict[str, Any], contract: Dict[str, Any]) -> Optional[str]:
+    """從頁面直接送出的回報沒有標籤（開的人沒有寫入權限，GitHub 會默默丟掉他帶的標籤）：看內文最後一行的回報編號是哪個目標的。
+
+    回報編號在公開之前就給開的人看過，不另外藏記號。剛好對到一個目標才算；內文其他地方提到的編號不看。"""
+    lines = [line.strip() for line in str(issue.get("body") or "").splitlines() if line.strip()]
+    if not lines:
+        return None
+    found = [key for key, spec in (contract.get("targets") or {}).items()
+             if spec.get("report_id_prefix") and re.fullmatch(re.escape(str(spec["report_id_prefix"])) + REPORT_ID_REST, lines[-1])]
+    return found[0] if len(found) == 1 else None
+
+
 def approval_of(labels: List[str], contract: Dict[str, Any]) -> str:
     """這則回報的放行方式：剛好一個目標時照那個目標的等級；認不出目標時用最寬的（由私人那一側交給維護者）。"""
     found = targets_of(labels, contract)
@@ -109,16 +125,33 @@ def approval_of(labels: List[str], contract: Dict[str, Any]) -> str:
 # --------------------------------------------------------------------------- 判斷（不碰網路，測試直接呼叫）
 
 
+def label_to_add(event_name: str, payload: Dict[str, Any], contract: Dict[str, Any]) -> Optional[str]:
+    """從頁面直接送出的回報（剛開、還沒有目標標籤）：照內文的回報編號，要替它貼上哪一個標籤。"""
+    issue = payload.get("issue") if isinstance(payload.get("issue"), dict) else None
+    number = (issue or {}).get("number")
+    if issue is None or event_name != "issues" or payload.get("action") != "opened" or issue.get("pull_request") is not None \
+            or not isinstance(number, int) or isinstance(number, bool) or number <= 0:
+        return None
+    labels = _label_names(issue)
+    if label(contract, "diagnosis") in labels or targets_of(labels, contract):
+        return None
+    direct = target_by_report_id(issue, contract)
+    return str(contract["targets"][direct]["label"]) if direct else None
+
+
 def decide(
     event_name: str,
     payload: Dict[str, Any],
     contract: Dict[str, Any],
     approved_before: Callable[[str, int], bool],
+    by_hand: Callable[[int], bool],
 ) -> Dict[str, Any]:
     """看一個 GitHub 事件，決定要不要觸發私人庫的自動修。
 
-    ``approved_before(作者, 這則的編號)`` 回答「這位作者以前有沒有別則 issue 被加過 auto-fix」，只在需要時才呼叫（它要打 API）。
-    回傳 ``{"dispatch": bool, "issue": 編號或 None, "reason": 白話的原因}``。
+    ``approved_before(作者, 這則的編號)`` 回答「這位作者以前有沒有別則 issue 被加過 auto-fix」；
+    ``by_hand(編號)`` 回答「這一則的放行標籤是不是人自己貼的（不是透過 App）」。都只在需要時才呼叫（要打 API）。
+    回傳 ``{"dispatch": bool, "issue": 編號或 None, "reason": 白話的原因}``；從頁面直接送出、還沒有目標標籤的回報另外有
+    ``add_label``：要替它貼上的標籤。
     """
     def no(reason: str, number: Optional[int] = None) -> Dict[str, Any]:
         return {"dispatch": False, "issue": number, "reason": reason}
@@ -136,29 +169,36 @@ def decide(
     approved = label(contract, "approved") in labels
     if label(contract, "diagnosis") in labels:
         return no("這是自動診斷留給維護者的 issue，不是回報", number)
+    action = payload.get("action")
+    extra: Dict[str, Any] = {}
+    direct = label_to_add(event_name, payload, contract)
+    if direct:
+        extra["add_label"] = direct
+        labels = [*labels, direct]
     every_issue = approval_of(labels, contract) == "every_issue"
 
     def approved_or_known() -> bool:
-        if approved:
+        if approved and by_hand(number):
             return True
         # 每一則都要放行的目標：別的回報的放行不算
         return not every_issue and bool(author) and approved_before(author, number)
 
-    action = payload.get("action")
     if event_name == "issues" and action == "opened":
         if not targets_of(labels, contract) and not approved:
             return no("不是從回報表單開的（沒有登記過的目標標籤）", number)
         if approved_or_known():
-            return {"dispatch": True, "issue": number, "reason": "已經放行過"}
+            return {"dispatch": True, "issue": number, "reason": "已經放行過", **extra}
         if every_issue:
-            return no("這個目標每一則都要維護者看過、加上放行的標籤", number)
-        return no("第一次回報，等維護者看過、加上放行的標籤", number)
+            return {**no("這個目標每一則都要維護者看過、加上放行的標籤", number), **extra}
+        return {**no("第一次回報，等維護者看過、加上放行的標籤", number), **extra}
     if event_name == "issues" and action == "labeled":
         added = str((payload.get("label") or {}).get("name") or "")
         if added != label(contract, "approved"):
             return no("加的不是放行的標籤", number)
         if issue.get("state") != "open":
             return no("issue 已經關了", number)
+        if not by_hand(number):
+            return no(NOT_BY_HAND, number)
         return {"dispatch": True, "issue": number, "reason": "維護者加上了放行的標籤"}
     if event_name == "issue_comment" and action == "created":
         comment = payload.get("comment") if isinstance(payload.get("comment"), dict) else {}
@@ -178,7 +218,7 @@ def decide(
 
 
 def is_eligible(issue: Dict[str, Any], contract: Dict[str, Any], approved_before: Callable[[str, int], bool],
-                approval: Optional[str] = None) -> Tuple[bool, str]:
+                by_hand: Callable[[int], bool], approval: Optional[str] = None) -> Tuple[bool, str]:
     """私人那一側開始自動修之前再判斷一次：issue 還開著、不是 PR、有放行的標籤，或（放行方式是每人一次時）作者以前被放行過。
 
     ``approval`` 沒給時照 issue 上的目標標籤決定。"""
@@ -190,7 +230,7 @@ def is_eligible(issue: Dict[str, Any], contract: Dict[str, Any], approved_before
     if issue.get("state") != "open":
         return False, "issue 已經關了"
     labels = _label_names(issue)
-    if label(contract, "approved") in labels:
+    if label(contract, "approved") in labels and by_hand(number):
         return True, "有放行的標籤"
     if (approval or approval_of(labels, contract)) == "every_issue":
         return False, "這個目標每一則都要維護者放行"
@@ -230,13 +270,42 @@ def api(method: str, path: str, token: Optional[str], payload: Optional[Dict[str
     return json.loads(body.decode("utf-8")) if body.strip() else None
 
 
+def label_by_hand_api(repo: str, contract: Dict[str, Any], token: Optional[str], root: Optional[str] = None,
+                      tries: int = 3) -> Callable[[int], bool]:
+    """回傳「放行的標籤是不是人自己貼的」的查法：看最近一次貼上它的紀錄，``performed_via_github_app`` 要是 null。
+
+    同事登入 GitHub 之後，憑證放在他的電腦上，那個憑證能做的事包含替有寫入權限的人貼標籤。放行只能由維護者自己在 GitHub 上做，
+    所以透過 App 貼的不算（規格 §5.5）。查不到紀錄、紀錄裡沒有這個欄位、GitHub 回錯，一律當成不算。"""
+    def check(number: int) -> bool:
+        for attempt in range(tries):
+            last: Optional[Dict[str, Any]] = None
+            for page in range(1, 11):
+                events = api("GET", f"/repos/{repo}/issues/{number}/events?per_page=100&page={page}", token, root=root) or []
+                for event in events:
+                    if (isinstance(event, dict) and event.get("event") == "labeled"
+                            and (event.get("label") or {}).get("name") == label(contract, "approved")):
+                        last = event  # 照時間順序，留最後一次貼上的
+                if len(events) < 100:
+                    break
+            if last is not None:
+                return "performed_via_github_app" in last and last["performed_via_github_app"] is None
+            if attempt + 1 < tries:
+                time.sleep(2)  # 剛貼上的標籤，紀錄可能晚一點才查得到
+        return False
+    return check
+
+
 def approved_before_api(repo: str, contract: Dict[str, Any], token: Optional[str], root: Optional[str] = None) -> Callable[[str, int], bool]:
-    """回傳「這位作者以前有沒有別則 issue 被加過 auto-fix」的查法：列出這位作者、帶著放行標籤的 issue（不論開或關）。"""
+    """回傳「這位作者以前有沒有別則 issue 被加過 auto-fix」的查法：列出這位作者、帶著放行標籤的 issue（不論開或關）。
+    透過 App 貼的放行標籤不算，不然替自己放行一次之後就一路通行。"""
+    by_hand = label_by_hand_api(repo, contract, token, root)
+
     def check(author: str, number: int) -> bool:
         query = urllib.parse.urlencode({"creator": author, "labels": label(contract, "approved"), "state": "all", "per_page": "10"})
         items = api("GET", f"/repos/{repo}/issues?{query}", token, root=root) or []
         return any(
             isinstance(item, dict) and item.get("number") != number and item.get("pull_request") is None
+            and by_hand(int(item["number"]))
             for item in items
         )
     return check
@@ -307,7 +376,14 @@ def cmd_gate(args: argparse.Namespace) -> int:
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     event_name = args.event_name or os.environ.get("GITHUB_EVENT_NAME", "")
     read_token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    decision = decide(event_name, _event(args.event), contract, approved_before_api(repo, contract, read_token))
+    event = _event(args.event)
+    direct = label_to_add(event_name, event, contract)
+    if direct and not args.dry_run:
+        # 先貼標籤，再查放行、再觸發：頁面靠它顯示「已收到」，私人那一側靠它認出目標。放在前面，後面查詢失敗時標籤也已經貼上。
+        # 用 GitHub 自動發的 token 貼，不會再觸發一次這個 workflow
+        api("POST", f"/repos/{repo}/issues/{int(event['issue']['number'])}/labels", read_token, {"labels": [direct]})
+    decision = decide(event_name, event, contract, approved_before_api(repo, contract, read_token),
+                      label_by_hand_api(repo, contract, read_token))
     if decision["dispatch"] and not args.dry_run:
         private_repo = os.environ.get("PRIVATE_REPO", "").strip()
         token = os.environ.get("DISPATCH_TOKEN", "").strip()

@@ -54,7 +54,8 @@
       "approval": "once_per_person",
       "product": "forge-git-flow",
       "version_file": "plugins/forge-git-flow/.claude-plugin/plugin.json",
-      "form": "pr-review-report.yml"
+      "form": "pr-review-report.yml",
+      "report_id_prefix": "PRR-"
     }
   }
 }
