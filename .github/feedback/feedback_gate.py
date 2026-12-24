@@ -48,6 +48,8 @@ PUBLIC_CONFIG = "feedback.json"
 APPROVALS = ("once_per_person", "every_issue")
 # 回報編號前綴後面的樣子（和頁面產生的一樣，例如 PRR-AB12-CD34）
 REPORT_ID_REST = r"[A-Z0-9]{4}-[A-Z0-9]{4}"
+# 留言裡的圖（貼進留言框的圖會變成這兩種寫法；還在上傳的網址是空的），與 HTML 的註解
+PICTURE_RE = re.compile(r"!\[[^\]]{0,500}\]\([^)]{0,2000}\)|<img\b[^>]{0,2000}>|<!--.{0,2000}?-->", re.IGNORECASE | re.DOTALL)
 NOT_BY_HAND = "放行的標籤不是維護者自己在 GitHub 上貼的（透過 App 貼的不算），請拿掉再貼一次"
 
 
@@ -120,6 +122,11 @@ def approval_of(labels: List[str], contract: Dict[str, Any]) -> str:
         approval = str(contract["targets"][found[0]].get("approval") or "once_per_person")
         return approval if approval in APPROVALS else "every_issue"  # 看不懂的一律當成最嚴的
     return "once_per_person"
+
+
+def only_pictures(body: Any) -> bool:
+    """這則留言拿掉圖之後是不是沒有字。自動修正的 Claude 看不到圖，只有圖的留言幫不上忙：不重跑，也就不會用掉一次嘗試。"""
+    return not PICTURE_RE.sub("", str(body or "")).strip()
 
 
 # --------------------------------------------------------------------------- 判斷（不碰網路，測試直接呼叫）
@@ -211,6 +218,8 @@ def decide(
         commenter = str((comment.get("user") or {}).get("login") or "")
         if not commenter or commenter != author:
             return no("不是回報人自己的回覆", number)
+        if only_pictures(comment.get("body")):
+            return no("只有截圖、沒有文字，不算補充資訊", number)
         if approved_or_known():
             return {"dispatch": True, "issue": number, "reason": "回報人補充了資訊，再試一次"}
         return no("這位回報人還沒被放行", number)

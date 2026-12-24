@@ -1,5 +1,5 @@
 name: 回報 pr-review 的 bug
-description: 回報 pr-review 自己的 bug。從 review 頁面的「回報 pr-review 的 bug」打開時，內容已經填好、名稱已經換成代稱。
+description: 回報 pr-review 自己的 bug。從 review 頁面的「回報 bug」打開時，內容已經填好、名稱已經換成代稱。
 title: "[pr-review] "
 labels: ["skill:pr-review"]
 body:
@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         **送出之前請看一下：這裡是公開的，任何人都看得到。**
-        - 不要貼截圖。
+        - 要放截圖的話，先把公司的程式碼和名稱塗掉再貼。
         - 不要寫公司內部的名稱（主機、專案、同事的名字）。從頁面打開時已經自動換成代稱，送出前再看一次。
         - 小問題會由維護者放行後自動修正；第一次回報要等維護者看過。
   - type: input
@@ -15,7 +15,7 @@ body:
     attributes:
       label: pr-review 的版本
       description: 頁面打開時會自動填好。
-      placeholder: forge-git-flow 1.9.0
+      placeholder: pr-review 1.12.0
     validations:
       required: true
   - type: input
@@ -25,23 +25,10 @@ body:
       description: 作業系統、Python、Gitea 的版本。
       placeholder: macOS 15.2、Python 3.13、Gitea 1.26
   - type: textarea
-    id: steps
-    attributes:
-      label: 做了什麼
-      description: 照順序寫你按了什麼、在哪一個畫面。
-      placeholder: |
-        1. 打開 PR 的 review 頁面
-        2. 按「送出 review」
-    validations:
-      required: true
-  - type: textarea
-    id: expected
-    attributes:
-      label: 預期的結果
-  - type: textarea
     id: actual
     attributes:
-      label: 實際的結果
+      label: 發生了什麼事
+      description: 寫你按了什麼、看到什麼、原本應該怎樣。
     validations:
       required: true
   - type: textarea
@@ -54,4 +41,4 @@ body:
     id: report_id
     attributes:
       label: 回報編號
-      description: 頁面自動產生，用來在「我回報過的」認出這一則。不用改。
+      description: 頁面自動產生，用來在「我的回報」認出這一則。不用改。
