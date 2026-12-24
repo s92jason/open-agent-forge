@@ -1,10 +1,10 @@
 # Update Mode Menu
 
-Update mode 採用「菜單式」流程，**不再沿用 Create mode 的順序式 intake**。使用者依本次需求挑選要更新的面向，可多次循環，明確選 `H` 才結束。
+Update mode 採用「菜單式」流程。使用者依本次需求挑選要更新的面向，可多次循環，明確選 `H` 才結束。
 
 ## 何時進入此流程
 
-當 Phase 1 偵測到既有 `FEATURE-SPEC.md` 且使用者選擇 Update mode 時，**跳過 Create mode 的 Step 4–6 順序式詢問**，改走本菜單。
+當 Phase 1 偵測到既有 `FEATURE-SPEC.md` 且使用者選擇 Update mode 時，**跳過 Create mode 的 Step 3 ~ Step 6.1 順序式詢問**，改走本菜單。
 
 設計原則：
 - 使用者只想動哪幾項，就只問哪幾項。
@@ -13,7 +13,7 @@ Update mode 採用「菜單式」流程，**不再沿用 Create mode 的順序�
 
 ## 進入菜單前的準備
 
-1. **讀取既有 spec**：依 Phase 1 Step 2/3 的 Update mode 順序，先請使用者提供 `FEATURE-SPEC.md` 路徑（或自動偵測 repo 內單一檔），讀檔。
+1. **讀取既有 spec**：先請使用者提供 `FEATURE-SPEC.md` 路徑（或自動偵測 repo 內單一檔），讀檔。
 2. **萃取 metadata**：從第一行 `# Feature Spec: <Name>` 取 Feature Name；同步讀 `Status:` / `Last Updated:` / `Mode:`。
 3. **掃描章節**：建立章節索引（哪些章節存在、❓ 待確認事項數量、🔌 API 規格有幾支 API、📐 業務規則「實作位置: TBD」剩幾項）。
 4. **顯示摘要**（範例）：
@@ -28,7 +28,7 @@ Update mode 採用「菜單式」流程，**不再沿用 Create mode 的順序�
    📐 實作位置 TBD：5 項
    ```
 
-5. **跳過 Feature Name 詢問**（修正 1）。若萃取失敗（檔頭缺漏 `# Feature Spec: <Name>`），fallback 詢問 Feature Name 並提醒使用者修補檔頭。
+5. **跳過 Feature Name 詢問**。若萃取失敗（檔頭缺漏 `# Feature Spec: <Name>`），fallback 詢問 Feature Name 並提醒使用者修補檔頭。
 
 ## 菜單
 
@@ -63,7 +63,7 @@ H. 結束並進入 Reconcile
 ### C. API 規格補充 / 修改
 
 1. 詢問：「請提供第一份 API 文件（連結或內容）。」
-2. 多輪收集，沿用「完成 / 沒了 / done」終止語（與修正 2 對齊：Create mode 也改多輪）。
+2. 多輪收集，沿用「完成 / 沒了 / done」終止語。
 3. 標記受影響章節：🔌 API 規格、附錄 A.1/A.2（型別定義）、📱 畫面規格（資料來源段落需更新 API 名稱）。
 4. 結束後回菜單。
 

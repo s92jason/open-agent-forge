@@ -24,6 +24,8 @@ description: 幫我 review 這條分支 / review branch / 依分支起點到 HEA
 
 ## Operating procedure
 
+`SKILL_DIR` 指本 skill 的 base directory（Claude Code 載入 skill 時會告知；匯出安裝時為 `$HOME/.claude/skills/branch-diff-code-review`）。
+
 ### Step 0 — Safety / scope guard
 1. 僅處理「目前 git repo」且「目前分支」的變更；不掃整個 repo 的所有檔案。
 2. 忽略二進位檔、lock 檔、產物檔（可由 `references/review-checklist.md` 的「排除清單」判斷），除非使用者明確要求審查。
@@ -96,7 +98,7 @@ stdout 是 JSON，含 `hit: bool` 與 `reason: str`：
 
 ### Step 4.5 — Finalize Cache（為下次同 HEAD 沿用做準備）
 
-完成 Step 4 後，**Claude 必須執行**以下兩個動作（除非本輪是 Cache HIT 路徑，HIT 路徑跳過此步驟）：
+完成 Step 4 後，執行以下兩個動作（Cache HIT 路徑跳過此步驟）：
 
 1. 用 `Write` 工具把**最終整份 review 報告**寫到 `.ai-artifacts/branch-diff-code-review/review-output.md`（內容與輸出給使用者的完全一致）。
 2. 執行 `python3 "$SKILL_DIR/scripts/review_cache.py" finalize`，把 review 的 sha256、rules_hash、base/head 寫入 `cache.json`。
@@ -108,7 +110,7 @@ stdout 是 JSON，含 `hit: bool` 與 `reason: str`：
 ## Output contract（輸出契約）
 最終輸出必須包含以下段落（缺一視為不合格）：
 1. Review 範圍：base-ref、base-commit、HEAD、檔案數、diff 統計
-2. Executive summary（3–8 句）
+2. Executive summary（只看這一段就知道這次改了什麼、整體風險、先處理什麼）
 3. P0 / P1 / P2 問題清單（每點要可行動、可驗證）
 4. 逐檔案建議（含 diff 行號/區塊定位；避免空泛）
 5. 商業邏輯/產品建議（行為/風險/邊界條件/監控）
@@ -130,7 +132,7 @@ stdout 是 JSON，含 `hit: bool` 與 `reason: str`：
 ## Tooling（在 Claude Code 中）
 - 允許使用：git、python3
 - 建議流程（在 repo 根目錄執行）：
-  1) `SKILL_DIR="$HOME/.claude/skills/branch-diff-code-review"`
+  1) `SKILL_DIR` 照「Operating procedure」開頭的說明取得
   2) `python3 "$SKILL_DIR/scripts/build_review_bundle.py"`（一律執行，bundle 重生很便宜）
   3) `python3 "$SKILL_DIR/scripts/review_cache.py" check` — 解析 stdout JSON：
      - `hit=true` → 讀 `.ai-artifacts/branch-diff-code-review/review-output.md`，加上透明告知後輸出給使用者，流程結束

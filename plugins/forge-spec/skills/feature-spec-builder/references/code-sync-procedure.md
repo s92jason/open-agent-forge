@@ -23,7 +23,7 @@ Code Sync 流程使用 `CS-1 ~ CS-4` 編號，**不與既有 Phase 1–4 混用*
 
 ### CS-1：Intake
 
-1. **確認既有 spec**：沿用 `operating-procedure.md` Phase 1 Step 2/3 的 Update mode read-first 機制——先請使用者提供 `FEATURE-SPEC.md` 路徑（或自動偵測 repo 內單一檔），讀檔，從第一行 `# Feature Spec: <Name>` 萃取 Feature Name，**不再重問**。
+1. **確認既有 spec**：沿用 `update-mode-menu.md`「進入菜單前的準備」的 read-first 機制——先請使用者提供 `FEATURE-SPEC.md` 路徑（或自動偵測 repo 內單一檔），讀檔，從第一行 `# Feature Spec: <Name>` 萃取 Feature Name，**不再重問**。
 2. **確認掃描範圍**：詢問使用者：
 
    ```

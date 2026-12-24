@@ -13,7 +13,7 @@ metadata:
 
 # Branch Wrap-Up — Feature Branch 收尾一站式流程
 
-> 整合 `branch-diff-annotator`、`branch-diff-code-review`、`smart-commit-flow` 三個 Skill，在 feature branch 完成後依序執行並以 review gate 把關 commit 品質。
+> 整合 `branch-diff-annotator`、`branch-diff-code-review`、`smart-commit-flow`、`branch-diff-pr-description` 四個 Skill，在 feature branch 完成後依序執行並以 review gate 把關 commit 品質。
 > 直接觸發：`/branch-wrap-up $ARGUMENTS`
 
 ---
@@ -56,6 +56,9 @@ metadata:
 
 ### Step 0 — 環境前置檢查與分支確認（必做）
 
+`SKILL_DIR` 指本 skill 的 base directory（Claude Code 載入 skill 時會告知；匯出安裝時為 `$HOME/.claude/skills/branch-wrap-up`）。
+`branch-diff-code-review`、`smart-commit-flow`、`branch-diff-pr-description` 都在它的同層目錄，兩種安裝方式都一樣。
+
 執行以下檢查，任一失敗則說明原因並終止：
 
 ```bash
@@ -67,10 +70,20 @@ CURRENT_BRANCH=$(git branch --show-current)
 # 若 CURRENT_BRANCH 為 main 或 master，終止並警告
 
 # 找出 branch base（後續步驟共用）
-BASE=$(git merge-base HEAD main 2>/dev/null || git merge-base HEAD master 2>/dev/null || git merge-base HEAD develop 2>/dev/null)
-BASE_REF=$(git for-each-ref --format='%(refname:short)' refs/heads/main refs/heads/master refs/heads/develop 2>/dev/null | head -1)
+# 要指定起點，先在這段最前面 export（例：export BASE_COMMIT=<commit>）；寫在 python3 前面的話，後面的判斷看不到
+# 共用腳本：plugin 裡在 skill 的上兩層，匯出安裝後在上一層
+for d in "$SKILL_DIR/../../shared/scripts" "$SKILL_DIR/../shared/scripts"; do
+  [ -f "$d/utils.py" ] && SHARED_SCRIPTS="$d" && break
+done
+BASE_INFO=$(python3 "$SHARED_SCRIPTS/branch_base.py")
+BASE=$(echo "$BASE_INFO" | python3 -c "import sys, json; print(json.load(sys.stdin).get('base_commit') or '')" 2>/dev/null)
+BASE_NAME=$(echo "$BASE_INFO" | python3 -c "import sys, json; print(json.load(sys.stdin).get('base_ref') or '')" 2>/dev/null)
+# Fallback：共用腳本不存在或解析失敗時才用。指定過起點卻找不到就停下來，不默默換成別的起點
+if [ -z "$BASE" ] && [ -z "${BASE_REF:-}${BASE_COMMIT:-}" ]; then
+  for r in main master develop; do BASE=$(git merge-base HEAD "$r" 2>/dev/null) && BASE_NAME="$r" && break; done
+fi
 BASE_SHORT=$(git rev-parse --short $BASE 2>/dev/null)
-# 若 BASE 為空，終止並說明無法找到 base branch
+# 若 BASE 為空，終止並說明無法找到 base branch（指定過起點卻找不到也一樣）
 
 # 確認有 branch diff（相對於 base 有改動）
 CHANGED_FILES=$(git diff --name-only $BASE..HEAD | wc -l | tr -d ' ')
@@ -80,7 +93,9 @@ CHANGED_FILES=$(git diff --name-only $BASE..HEAD | wc -l | tr -d ' ')
 python3 --version
 ```
 
-檢查通過後，輸出確認畫面並**暫停等待使用者確認**：
+**起點只算這一次**：後面每一步都用這裡的 `$BASE`。每次開新的 shell 變數會不見，要重新帶入完整的 commit；跑會自己找起點的腳本時，在前面加 `BASE_COMMIT=<這個 commit>`，確認畫面顯示的起點跟實際審的才會是同一個。
+
+檢查通過後，輸出確認畫面並**暫停等待使用者確認**（用 `BASE_COMMIT` 指定起點時沒有 base-ref，「合併基準」只寫 commit）：
 
 ```
 ## Branch Wrap-Up — 確認收尾目標
@@ -200,7 +215,7 @@ git diff --name-only
 git add <列出的修改檔案路徑>
 ```
 
-⚠️ **不可逆提醒**：若希望取消 docstring 修改，可執行 `git checkout -- <files>` 還原。
+⚠️ 要取消已經 `git add` 的 docstring 修改，用 `git restore --staged --worktree <files>` 還原到 HEAD（`git checkout -- <files>` 只會還原成剛 staged 的那一版）。這些檔案裡原本就沒 commit 的改動也會一起消失，所以先列出 `git diff HEAD -- <files>`、使用者確認後才執行。
 
 ---
 
@@ -210,19 +225,14 @@ git add <列出的修改檔案路徑>
 
 若 `$ARGUMENTS` 包含 `skip-review`，顯示 `[跳過] Code Review（也跳過 Review Gate）` 並直接進入 Step 6。
 
-**4-1. 找出分支起點**
+**4-1. 分支起點**
 
-```bash
-SHARED_SCRIPTS="$HOME/.claude/skills/shared/scripts"
-python3 "$SHARED_SCRIPTS/branch_base.py"
-```
-
-若腳本不存在，回退至 Step 0 計算的 `$BASE`。
+用 Step 0 算好的 `$BASE`，不重算。
 
 **4-2. 產生 Review Bundle**
 
 ```bash
-python3 "$REVIEW_SKILL_DIR/scripts/build_review_bundle.py"
+BASE_COMMIT="$BASE" python3 "$SKILL_DIR/../branch-diff-code-review/scripts/build_review_bundle.py"
 ```
 
 產出 `.ai-artifacts/branch-diff-code-review/` 資料夾，包含 `manifest.json` 及 chunks（或 `all-in-one.md`）。
@@ -236,7 +246,7 @@ python3 "$REVIEW_SKILL_DIR/scripts/build_review_bundle.py"
 
 **4-4. 彙總總報告 + 100 分評分**
 
-讀取 `$REVIEW_SKILL_DIR/references/scoring-rubric.md` 進行評分（6 項加總 100 分）。
+讀取 `$SKILL_DIR/../branch-diff-code-review/references/scoring-rubric.md` 進行評分（6 項加總 100 分）。
 
 最終輸出必須包含：Review 範圍、Executive summary、P0/P1/P2 清單、逐檔案建議、商業邏輯建議、測試建議、評分表（含扣分依據）、假設與限制。
 
@@ -284,7 +294,7 @@ python3 "$REVIEW_SKILL_DIR/scripts/build_review_bundle.py"
 **6-0. 建立 Git Context Bundle**
 
 ```bash
-COMMIT_SKILL_DIR="$HOME/.claude/skills/smart-commit-flow"
+COMMIT_SKILL_DIR="$SKILL_DIR/../smart-commit-flow"
 python3 "$COMMIT_SKILL_DIR/scripts/build_commit_bundle.py"
 ```
 
@@ -341,7 +351,7 @@ Commit 成功後詢問是否產出。若 `$ARGUMENTS` 含 `skip-pr-draft`，跳�
 ```
 
 ⚠️ macOS/Windows 檔案系統不分大小寫，大小寫變體會命中同一檔案 —— 判斷數量前先依實際路徑去重。
-只有「多模板目錄去重後仍 > 1 份」才列出讓使用者選；全無命中 → 讀 `$HOME/.claude/skills/branch-diff-pr-description/references/pr-description-template.md`。
+只有「多模板目錄去重後仍 > 1 份」才列出讓使用者選；全無命中 → 讀 `$SKILL_DIR/../branch-diff-pr-description/references/pr-description-template.md`。
 
 **7-2. 填充內容**
 
@@ -411,7 +421,7 @@ Commit 成功後詢問是否產出。若 `$ARGUMENTS` 含 `skip-pr-draft`，跳�
 | python3 不可用 | 提醒安裝 python3；branch-diff-code-review 改以人工逐檔 review |
 | `branch_base.py` 或 `build_review_bundle.py` 不存在 | 提示可能是 Skill 未正確安裝；改以 `git diff $BASE..HEAD` 直接 review |
 | `build_commit_bundle.py` 不存在 | 改以 `git diff --staged` 直接產生 commit message |
-| 中途終止後工作樹有 docstring 修改 | 提醒使用者：`git diff --name-only` 查看修改檔案；`git checkout -- <files>` 還原 |
+| 中途終止後工作樹有 docstring 修改 | 提醒使用者：`git diff --name-only` 查看修改檔案；還沒 `git add` 的用 `git checkout -- <files>` 還原，已經 `git add` 的照 Step 3 的還原方式 |
 | Branch 為 main/master | 終止並警告：請先建立 feature branch |
 | `branch-diff-pr-description` 未安裝（內建模板讀不到） | 專案有 PR 模板則直接沿用；否則以最小骨架產出（`## Summary` / `## Changes` / `## Testing`），並告知草稿結構為簡化版 |
 

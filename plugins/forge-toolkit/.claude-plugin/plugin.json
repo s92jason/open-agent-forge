@@ -1,6 +1,6 @@
 {
   "name": "forge-toolkit",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "泛用工具包：跨領域、對任何技術棧與任務類型都適用的工作方法類技能。首個技能 task-brief 把一句需求轉成新 session 的交接包（model / effort / permission mode 建議、kickoff prompt、啟動指令與 deep link）。",
   "author": { "name": "Jason Chen" },
   "keywords": [

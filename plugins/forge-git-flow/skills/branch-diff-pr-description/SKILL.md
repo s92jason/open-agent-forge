@@ -66,6 +66,8 @@ metadata:
 
 優先使用共用腳本解析 branch base，與其他 branch-diff 系列 skill 共用同一套邏輯（自動支援 `BASE_COMMIT` / `BASE_REF` 環境變數覆寫、遠端 ref 防呆）：
 
+`SKILL_DIR` 指本 skill 的 base directory（Claude Code 載入 skill 時會告知；匯出安裝時為 `$HOME/.claude/skills/branch-diff-pr-description`）。
+
 ```bash
 # 確認在 git repo 內
 git rev-parse --is-inside-work-tree
@@ -73,13 +75,16 @@ git rev-parse --is-inside-work-tree
 # 確認當前分支不是 main / master
 CURRENT_BRANCH=$(git branch --show-current)
 
-SHARED_SCRIPTS="$HOME/.claude/skills/shared/scripts"
-BASE_INFO=$(python3 "$SHARED_SCRIPTS/branch_base.py" 2>/dev/null)
+# 要指定起點，先在這段最前面 export（例：export BASE_COMMIT=<commit>）；寫在 python3 前面的話，後面的判斷看不到
+# 共用腳本：plugin 裡在 skill 的上兩層，匯出安裝後在上一層
+for d in "$SKILL_DIR/../../shared/scripts" "$SKILL_DIR/../shared/scripts"; do
+  [ -f "$d/utils.py" ] && SHARED_SCRIPTS="$d" && break
+done
+BASE_INFO=$(python3 "$SHARED_SCRIPTS/branch_base.py")
 BASE=$(echo "$BASE_INFO" | python3 -c "import sys, json; d=json.load(sys.stdin); print(d.get('base_commit') or '')" 2>/dev/null)
-BASE_REF=$(echo "$BASE_INFO" | python3 -c "import sys, json; d=json.load(sys.stdin); print(d.get('base_ref') or '')" 2>/dev/null)
 
-# Fallback：共用腳本不存在或解析失敗
-if [ -z "$BASE" ]; then
+# Fallback：共用腳本不存在或解析失敗時才用。指定過起點卻找不到就停下來，不默默換成別的起點
+if [ -z "$BASE" ] && [ -z "${BASE_REF:-}${BASE_COMMIT:-}" ]; then
   BASE=$(git merge-base HEAD main 2>/dev/null \
        || git merge-base HEAD master 2>/dev/null \
        || git merge-base HEAD develop 2>/dev/null)
@@ -92,7 +97,8 @@ fi
 |---|---|
 | 不在 git repo 內 | 終止並說明 |
 | 當前分支為 `main` / `master` | 終止並提示：主線分支沒有 PR 可寫，請先切換到 feature branch |
-| `$BASE` 為空 | 最後 fallback 為 `git diff HEAD`，並在輸出中明確告知「無法判定 branch base，草稿僅涵蓋未提交的改動」 |
+| 指定過 `BASE_REF`／`BASE_COMMIT`，但 `$BASE` 為空 | 終止並說明找不到指定的起點 |
+| 沒有指定，`$BASE` 為空 | 最後 fallback 為 `git diff HEAD`，並在輸出中明確告知「無法判定 branch base，草稿僅涵蓋未提交的改動」 |
 | `$BASE..HEAD` 無任何改動 | 終止並提示這條 branch 相對於 base 沒有變更 |
 
 ---
@@ -252,7 +258,7 @@ code block **內部**只放純 Markdown，不加任何解說文字。說明（�
 
 ## Progressive disclosure map（何時讀什麼）
 
-- Step 0 的 base 解析共用邏輯 → `$HOME/.claude/skills/shared/scripts/branch_base.py`
+- Step 0 的 base 解析共用邏輯 → `shared/scripts/branch_base.py`（位置照 Step 0 的方式找）
 - Step 2 的內建模板 → `references/pr-description-template.md`
 - Step 3 的 review 報告 → `.ai-artifacts/branch-diff-code-review/review-output.md`
 - 需要完整收尾流程（含 review 與 commit）→ `branch-wrap-up/SKILL.md`

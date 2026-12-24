@@ -13,7 +13,7 @@ metadata:
 > 你也可以用指令直接觸發：`/smart-commit-flow $ARGUMENTS`
 
 ## Direct invocation（指令觸發）
-- 使用者輸入 `/smart-commit-flow ...` 時，**強制啟動**本 Skill。
+- 使用者輸入 `/smart-commit-flow ...` 時，啟用本 Skill。
 - `$ARGUMENTS` 視為「偏好/限制」，用來影響本次候選訊息與流程，不需要非常嚴格解析，但要盡量尊重使用者意圖。
 - 常見參數（自由文字也可）：
   - `no-push`：commit 後不要進入 push 步驟
@@ -35,7 +35,7 @@ metadata:
 
 ## Non-trigger cues（不該啟用）
 - 只是問 Git 概念/教學、沒有要 commit/push
-- Repo 不是 Git 倉庫（`git rev-parse --is-inside-work-tree` 失敗）→ 轉 troubleshooting
+- Repo 不是 Git 倉庫（`git rev-parse --is-inside-work-tree` 失敗）→ 告訴使用者目前資料夾不是 Git 倉庫，停下來
 
 ---
 
@@ -51,14 +51,16 @@ metadata:
 ---
 
 ### Step 0 — 建立 Git Context Bundle（必做）
-在 repo root 執行：
-- `python3 scripts/build_commit_bundle.py`
+在使用者專案的 repo root 執行（輸出位置相對於目前的資料夾）：
+- `python3 "$SKILL_DIR/scripts/build_commit_bundle.py"`
+
+`SKILL_DIR` 指本 skill 的 base directory（Claude Code 載入 skill 時會告知；匯出安裝時為 `$HOME/.claude/skills/smart-commit-flow`）。
 
 生成後讀取：
 - `.ai-artifacts/smart-commit-flow/commit_bundle.md`
 - `.ai-artifacts/smart-commit-flow/commit_bundle.json`
 
-若生成失敗 → 讀 `references/troubleshooting.md` 的「Bundle 生成失敗」。
+若生成失敗 → 把錯誤訊息原樣告訴使用者，改用 `git status --short`、`git diff --cached --stat`、`git diff --cached` 直接看 staged 內容，照樣往下做。
 
 ---
 
@@ -111,8 +113,7 @@ commit 成功後，簡短列出：
 - branch
 
 若 commit 失敗：
-- 讀 `references/troubleshooting.md` 的「Commit 失敗」
-- 先分類原因，再給出可執行修復步驟
+- 先看輸出分類原因（被 hook 擋下、沒有 staged 內容、沒設 `user.name`／`user.email`、還有沒解完的衝突），再給出可執行修復步驟；被 hook 擋下就照它的訊息處理，不要用 `--no-verify` 繞過
 - 任何修復動作若會改狀態 → 仍要先列命令並確認
 
 ---
@@ -126,7 +127,7 @@ commit 成功後，簡短列出：
   - commit message
   - 詢問「是否 push？(y/n)」
 
-push 後顯示結果；失敗則按 troubleshooting 提供解法。
+push 後顯示結果；失敗就照輸出說明原因（遠端有新 commit、沒有權限、被 hook 擋下），給出可執行的下一步，不要自己改用強制推送。
 
 ---
 
@@ -152,6 +153,5 @@ push 後顯示結果；失敗則按 troubleshooting 提供解法。
 ## Progressive disclosure map（何時讀/跑什麼）
 - 一開始必跑：`scripts/build_commit_bundle.py`
 - 產生/檢查 commit message 前必讀：`references/commit-message-standard.md`
-- 遇到錯誤才讀：`references/troubleshooting.md`
 - 需要範例/對照讀：`references/templates/commit-message-examples.md`
 - 需要自檢清單讀：`references/templates/commit-message-checklist.md`

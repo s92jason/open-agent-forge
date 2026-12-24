@@ -35,6 +35,8 @@ metadata:
 
 ### Step 0 — 環境前置檢查（必做）
 
+`SKILL_DIR` 指本 skill 的 base directory（Claude Code 載入 skill 時會告知；匯出安裝時為 `$HOME/.claude/skills/branch-diff-unit-test`）。
+
 執行以下檢查，任一失敗則說明原因並終止：
 
 ```bash
@@ -45,11 +47,18 @@ git rev-parse --is-inside-work-tree
 CURRENT_BRANCH=$(git branch --show-current)
 # 若 CURRENT_BRANCH 為 main 或 master，終止並警告
 
-# 找出 branch base
-SHARED_SCRIPTS="$HOME/.claude/skills/shared/scripts"
-BASE_INFO=$(python3 "$SHARED_SCRIPTS/branch_base.py" 2>/dev/null)
-# 若失敗，回退至：
-BASE=$(git merge-base HEAD main 2>/dev/null || git merge-base HEAD master 2>/dev/null || git merge-base HEAD develop 2>/dev/null)
+# 找出 branch base。要指定起點，先在這段最前面 export（例：export BASE_COMMIT=<commit>）；寫在 python3 前面的話，後面的判斷看不到
+# 共用腳本：plugin 裡在 skill 的上兩層，匯出安裝後在上一層
+for d in "$SKILL_DIR/../../shared/scripts" "$SKILL_DIR/../shared/scripts"; do
+  [ -f "$d/utils.py" ] && SHARED_SCRIPTS="$d" && break
+done
+BASE_INFO=$(python3 "$SHARED_SCRIPTS/branch_base.py")
+BASE=$(echo "$BASE_INFO" | python3 -c "import sys, json; print(json.load(sys.stdin).get('base_commit') or '')" 2>/dev/null)
+# Fallback：共用腳本不存在或解析失敗時才用。指定過起點卻找不到就停下來，不默默換成別的起點
+if [ -z "$BASE" ] && [ -z "${BASE_REF:-}${BASE_COMMIT:-}" ]; then
+  BASE=$(git merge-base HEAD main 2>/dev/null || git merge-base HEAD master 2>/dev/null || git merge-base HEAD develop 2>/dev/null)
+fi
+# 若 BASE 為空，終止並說明找不到起點
 
 # 確認有 branch diff
 CHANGED_FILES=$(git diff --name-only $BASE..HEAD | wc -l | tr -d ' ')
@@ -116,7 +125,7 @@ git diff --name-only $BASE..HEAD
 - **JaCoCo class name**：去除 `<module>/src/main/{kotlin,java}/` 前綴，去除 `.kt` / `.java` 副檔名
 - **Gradle test class**：同上，再將 `/` 替換為 `.`，附加 `Test` 後綴
 
-TARGET_CLASSES 清單在整個 Skill 執行過程中保持不變，Step 4～6 直接引用，**不需重跑任何 git 指令**。
+TARGET_CLASSES 清單在整個 Skill 執行過程中保持不變，Step 4～6 直接引用，**不再執行任何 git 指令**（包含 `git fetch`、`git diff`、`git log`）。
 
 若無任何符合目標 → 顯示提示並結束：
 ```
@@ -385,8 +394,7 @@ ls ./gradlew 2>/dev/null
 
 **② 讀取覆蓋率報告**：
 
-> ⚠️ 此步驟使用 **Step 1 已建立的 TARGET_CLASSES 清單（JaCoCo class name 欄位）** 來篩選報告內容，
-> 不需要也不應執行任何 git 指令（包含 `git fetch`、`git diff`、`git log` 等）。
+> 用 **Step 1 的 TARGET_CLASSES 清單（JaCoCo class name 欄位）** 篩選報告內容；
 > 報告產生本身的耗時無法縮短，但解析只需處理少量目標 class，因此 Read 階段很快。
 
 用 Read tool 讀取每個 affected module 對應的 JaCoCo XML（或 Kover XML），依 TARGET_CLASSES 的 JaCoCo class name 定位目標類別的 branch 資料：
@@ -485,7 +493,6 @@ ls ./gradlew 2>/dev/null
 | `./gradlew` 不存在（Gradle 模式） | 告知原因，自動切換為估算模式 |
 | 找不到 JaCoCo/Kover 報告任務（Gradle 完整模式） | 告知原因，**自動降級為 Gradle 快速模式 [2]**；若使用者要求 coverage，再退回估算模式 [1] |
 | Gradle 執行失敗（編譯/測試崩潰） | 顯示錯誤前 30 行，詢問是否退回估算模式 |
-| Step 5 中出現 git fetch / git diff 等 git 操作 | 這是異常行為，應立即停止並改用 Step 1 的 TARGET_CLASSES 清單 |
 | TARGET_CLASSES 推導出的 test class 名稱不存在 | 略過該 `--tests` 旗標，改用 wildcard（`com.example.*Test`），並在最終報告記錄 |
 | 無法從檔案路徑推導 Gradle module | 提示使用者確認 module 結構；若仍無法解析，該 class 改以無前綴執行並在報告標註，或建議退回估算模式 |
 | 多 module diff，部分 module 沒有對應測試類別 | 該 module 的 `--tests` 旗標可省略（但 task target 仍保留以觸發編譯）；在最終報告標示「未找到測試類別」 |

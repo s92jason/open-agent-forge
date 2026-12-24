@@ -207,6 +207,10 @@ def resolve_branch_base() -> dict:
 
     base_commit_env = os.environ.get("BASE_COMMIT")
     if base_commit_env:
+        try:
+            run(["git", "rev-parse", "--verify", "--quiet", f"{base_commit_env}^{{commit}}"], check=True)
+        except Exception:
+            raise SystemExit(f"BASE_COMMIT not found locally: {base_commit_env}")
         return {
             "mode": "local-only",
             "current_branch": br,

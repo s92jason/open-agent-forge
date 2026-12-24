@@ -11,7 +11,7 @@
 - Bundle: .ai-artifacts/branch-diff-code-review/<all-in-one.md or chunks/>
 
 ## Executive summary
-<3–8 句，講清楚：這次改動在做什麼、整體風險、最重要的 1–3 個建議>
+<講清楚：這次改動在做什麼、整體風險、最重要的建議>
 
 ## P0 (Blockers)
 - [file:line] <issue> — <why it matters> — <what to do>

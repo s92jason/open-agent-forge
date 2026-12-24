@@ -26,7 +26,7 @@ val mainDispatcherRule = MainDispatcherRule()
 
 // MainDispatcherRule 實作（若專案無）：
 class MainDispatcherRule(
-    val testDispatcher: TestCoroutineDispatcher = UnconfinedTestDispatcher()
+    val testDispatcher: TestDispatcher = UnconfinedTestDispatcher()
 ) : TestWatcher() {
     override fun starting(description: Description) {
         Dispatchers.setMain(testDispatcher)

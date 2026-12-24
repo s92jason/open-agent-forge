@@ -296,7 +296,7 @@ Phase 1 逐一提問規則限制**。
 
 **Q&A Gate（硬規則摘要，完整定義見 checklist 檔首）**：
 
-- 草稿含 `[Pending]` / `[Needs confirmation]` / 非空 `Pending Summary` / 非空 `❓ 待確認事項` / 未經確認的模型推論 → **必須**輸出 Step 3 問題清單並停下等待使用者。**把 pending 寫進 spec ≠ Phase 3.5 通過。**
+- 草稿含 `[Pending]` / `[Conflict]` / `[Needs confirmation]` / `[Source not provided]` / `Pending API confirmation` / 非空 `Pending Summary` / 非空 `❓ 待確認事項` / 未經確認的模型推論 → **必須**輸出 Step 3 問題清單並停下等待使用者。**把 pending 寫進 spec ≠ Phase 3.5 通過。**
 - 進入 Phase 4 前必須輸出一行 gate disposition（對使用者可見）：`PASS_NO_QUESTIONS`（Step 1 全過且 Pending Scan 命中 0）/ `PASS_USER_CONFIRMED`（已問、已逐項回覆）/ `PASS_USER_CONTINUE`（已問、使用者說「繼續」）。沒有 disposition 不得進 Phase 4。
 
 ## Phase 4: Validate

@@ -1,16 +1,12 @@
 ---
 name: pr-review
 description: |
-  給 PR 編號或網址就能 review，不用自己 pull 或切分支：自動抓 PR、依邏輯變更分組並排出閱讀順序、寫出導讀
-  （背景、做法、主線、每組要確認的事），把 AI 意見與導讀註解放在 diff 的那一行旁邊，產出一個本機 review 頁面。
-  使用者可以在頁面上忽略或採用 AI 的意見、在任何一行寫留言、回覆既有的留言，確認後一次送出成 Gitea 上的一份 review，核准後還能在頁面上直接合併；
-  頁面也會顯示 PR 上既有的留言，Gitea 1.26 以上還可以直接解決討論。支援作者補 commit 後的下一輪 review
-  （標出哪些檔案、哪幾行是這一輪改的），也可以一次列出並預先分析所有等我 review 的 PR，
-  或交給排程把每個用過的專案都先分析好（macOS 可以在設定頁直接設時間，選 Claude Code、Codex 或 Copilot 在背景跑）。頁面上還可以對某一行（或一段）、某個檔案、某一則 AI 意見或整個 PR 問 AI（使用者自己連接的供應者），可以另外附上相關的檔案，回答只有自己看得到。
+  Review 一個已經開的 PR：給編號或網址就自動抓下來（不用自己 pull 或切分支），依邏輯變更分組、排出閱讀順序、寫導讀，
+  把 AI 意見放在 diff 的那一行旁邊，產出一個本機 review 頁面；使用者在頁面上採用或忽略意見、寫留言與回覆、送出 review、合併、問 AI。
+  使用者要 review 某個 PR、PR 有新的 commit 要再看一輪、列出或先跑完等自己 review 的 PR、設定或查詢排程預跑、
+  清理 pr-review 的暫存、回報 pr-review 自己的 bug 或查回報的進度時使用。
   不切換分支、不 commit、不 push；留言與合併只在使用者於頁面上按下按鈕時才會送到 Gitea。
-  pr-review 自己出問題時，可以在頁面上回報（登入 GitHub 一次就能直接送出，或開一張填好的表單），並看回報的進度。
-  當使用者說「幫我 review PR 128」「review 這個 PR ＜網址＞」「看一下這個 pull request」「PR 有新的 commit，再看一次」
-  「有哪些 PR 等我 review」「把等我看的 PR 先跑一遍」「每天早上先幫我跑好」「預跑改成 9 點」「預跑改用 Codex 跑」「預跑設定是什麼」「這個 PR 不用再預跑」時使用。
+  要 review 的是自己手上還沒開 PR 的分支時，改用 branch-diff-code-review。
 allowed-tools: Bash(git:*) Bash(python3:*) Read Write Grep Glob
 metadata:
   keywords: "pr-review, PR, pull request, code review, 程式碼審查, review PR, Gitea, 閱讀順序, 分組, 導讀, 留言, comment, 二次 review, 回覆, 解決討論, pending, 等我 review, 預跑, 問 AI, ask AI"
@@ -366,7 +362,7 @@ python3 "$SKILL_DIR/scripts/pr_review.py" schedule --runner codex --model defaul
 - 每個變更檔案剛好出現在一個分組
 - 每則意見都有 severity、標題或內文；能定位的都有落在 diff 內的行號
 - 有 `guide.approach`；有值得人確認的事的組都有 `focus`（沒有就省略，不要湊）
-- 對話回覆不超過 15 行，用白話寫，不含 JSON 與指令
+- 對話回覆只講結論與下一步（單一 PR 照 Step 6，pending 與預跑照各自的清單），用白話寫，不含 JSON 與指令；其餘內容在頁面上
 
 ---
 

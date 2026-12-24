@@ -1,6 +1,6 @@
 ---
 name: feature-spec-builder
-description: 當使用者說「幫我根據 Axure 和 Figma 產 feature spec」「更新 FEATURE-SPEC.md」「依改版補工程規格文件」「幫我把 spec 對齊 code」「依目前程式碼同步 spec」「feature 收尾要對 spec」，或在英文說 "build/update a FEATURE-SPEC.md from Axure/Figma", "generate an engineering feature spec for RD/QA", "sync the spec to the current code" 時，建立、更新或同步以 RD/QA/AI 可共讀的 engineering feature spec。Supports three modes — Create / Update (menu-driven) / Code Sync（程式碼反向同步）。
+description: 建立、更新或同步 RD／QA／AI 共讀的工程規格 FEATURE-SPEC.md（engineering feature spec）。使用者要依 Axure 或 Figma 設計產出新的 spec、依改版或補充資料更新既有的 spec，或在 feature 收尾時把 spec 對齊目前的程式碼時使用。Use when the user wants to build, update, or sync a FEATURE-SPEC.md from Axure/Figma designs or from the current code. 只想寫 PRD、只做 code review，或只問某段程式碼的邏輯時不使用。
 metadata:
   keywords: "feature spec, 工程規格, 規格文件, FEATURE-SPEC, Axure, Figma, spec 對齊, code sync, 同步 spec, engineering spec, RD spec, QA spec"
 ---
@@ -36,18 +36,6 @@ FEATURE-SPEC.md 分為兩區：**Human Zone**（人類快讀）在前，**AI Ref
 - 將 Axure / Figma / API / 補充需求整理成工程規格文件
 - 依這次 backlog 設計頁面蒸餾成 repo 內規格
 - **feature 收尾時把 spec 對齊目前程式碼**（Code Sync mode）
-
-常見說法：
-
-- 幫我根據 Axure 和 Figma 產 feature spec
-- 幫我更新這個功能的 `FEATURE-SPEC.md`
-- 幫我把這次改版整理成工程規格文件
-- 幫我依設計稿補一份 RD 用的 spec
-- 這個功能要建 canonical feature spec
-- 幫我把 spec 對齊 code
-- 依目前程式碼同步 spec
-- feature 收尾要對 spec
-- sync spec from code
 
 ## Non-trigger cues
 
@@ -118,7 +106,7 @@ Create mode 依 `references/operating-procedure.md` Phase 1 Step 3 ~ Step 6.1 �
 - 使用者明確要求更新
 - 或你已檢查到現有 spec 檔案
 
-Update mode 採**菜單式流程**（不再沿用 Create mode 的順序式 intake）：
+Update mode 採**菜單式流程**：
 
 1. 先讀取既有 `FEATURE-SPEC.md`，從 `# Feature Spec: <Name>` header 萃取 Feature Name，**不再重問名稱**。若檔頭缺漏才 fallback 詢問。
 2. 顯示偵測到的 spec 摘要（Status / Last Updated / 待確認事項數量 / 章節索引）。
@@ -232,7 +220,7 @@ Code Sync mode 採 **CS-1 ~ CS-4 流程**（不與 Phase 1–4 混用）：
     - 完整型別定義（pseudo-code）放在附錄 A，主文不列
 - `🛠️ 程式影響範圍`：新增/更新/共用的檔案表格 + DI/快取/導頁/技術備註
 - `✅ 驗收條件`：分為正常路徑、邊界情境、失敗情境三張表（Given-When-Then 格式）
-- `❓ 待確認事項`（條件性）：僅有待確認時出現，取代原本散落各處的 pending 標記
+- `❓ 待確認事項`（條件性）：有待確認時才出現，集中寫每一項的完整描述（三層標記見下方 Pending notation）
 
 **AI Reference Zone 章節（結構化查找）**
 

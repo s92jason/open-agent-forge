@@ -21,22 +21,31 @@ metadata:
 
 ### Step 1：取得 Diff 範圍
 
-優先使用共用腳本 `$HOME/.claude/skills/shared/scripts/branch_base.py` 解析 branch base，讓本 skill 與其他 branch-diff 系列 skill 共用同一套解析邏輯（自動支援 `BASE_COMMIT` / `BASE_REF` 環境變數覆寫、遠端 ref 防呆等）：
+優先使用共用腳本 `shared/scripts/branch_base.py` 解析 branch base，讓本 skill 與其他 branch-diff 系列 skill 共用同一套解析邏輯（自動支援 `BASE_COMMIT` / `BASE_REF` 環境變數覆寫、遠端 ref 防呆等）：
+
+`SKILL_DIR` 指本 skill 的 base directory（Claude Code 載入 skill 時會告知；匯出安裝時為 `$HOME/.claude/skills/branch-diff-annotator`）。
 
 ```bash
-SHARED_SCRIPTS="$HOME/.claude/skills/shared/scripts"
-BASE_INFO=$(python3 "$SHARED_SCRIPTS/branch_base.py" 2>/dev/null)
+# 要指定起點，先在這段最前面 export（例：export BASE_COMMIT=<commit>）；寫在 python3 前面的話，後面的判斷看不到
+# 共用腳本：plugin 裡在 skill 的上兩層，匯出安裝後在上一層
+for d in "$SKILL_DIR/../../shared/scripts" "$SKILL_DIR/../shared/scripts"; do
+  [ -f "$d/utils.py" ] && SHARED_SCRIPTS="$d" && break
+done
+BASE_INFO=$(python3 "$SHARED_SCRIPTS/branch_base.py")
 BASE=$(echo "$BASE_INFO" | python3 -c "import sys, json; d=json.load(sys.stdin); print(d.get('base_commit') or '')" 2>/dev/null)
 
-# Fallback：共用腳本不存在或解析失敗時，改用 git merge-base 本機常見分支
-if [ -z "$BASE" ]; then
+# Fallback：共用腳本不存在或解析失敗時，改用 git merge-base 本機常見分支。
+# 指定過起點卻找不到就停下來，不默默換成別的起點
+if [ -z "$BASE" ] && [ -z "${BASE_REF:-}${BASE_COMMIT:-}" ]; then
   BASE=$(git merge-base HEAD main 2>/dev/null \
        || git merge-base HEAD master 2>/dev/null \
        || git merge-base HEAD develop 2>/dev/null)
 fi
 
-git diff "$BASE..HEAD"
+[ -n "$BASE" ] && git diff "$BASE..HEAD"
 ```
+
+**指定過 `BASE_REF`／`BASE_COMMIT` 而 `$BASE` 是空的**：告訴使用者找不到指定的起點並停下來，不使用下面的 fallback。
 
 若以上皆失敗（例如非 git repo、或本機沒有 main/master/develop），改用 `git diff HEAD` 作為最後 fallback，並在回報中告知使用者「無法判定 branch base，僅顯示工作區未提交的改動」。
 

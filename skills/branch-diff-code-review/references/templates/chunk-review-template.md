@@ -1,7 +1,7 @@
 # Chunk Review: <chunk-name>
 
 ## What changed (short)
-<用 3–6 句描述這個 chunk 改了什麼功能>
+<描述這個 chunk 改了什麼功能>
 
 ## P0 issues
 - [file:line] ...
