@@ -20,7 +20,7 @@
                        不接受參數、環境變數或管線
   remove-token <網址>  移除某一台 Gitea 的 token 與設定
   cleanup <pr>   移除 worktree 與暫存；加 --purge 連長期狀態與私有 ref 一起刪
-  report         頁面打不開時的「回報 pr-review 的 bug」：預先填好的 GitHub 表單（名稱已換成代稱），由使用者看過再送出
+  report         頁面打不開時的「回報 bug」：預先填好的 GitHub 表單（名稱已換成代稱），由使用者看過再送出
 
 出錯時會把錯誤記成「最近一次的錯誤」（回報時帶進表單）；review 服務起不來或程式本身出錯時，輸出多一個 ``report_url``。
 
@@ -3184,7 +3184,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def cmd_report(_args: argparse.Namespace) -> None:
-    """頁面打不開時的回報連結（頁面上請用「回報 pr-review 的 bug」：先看過會公開的內容）。只寫這台電腦上的回報編號，不連網。"""
+    """頁面打不開時的回報連結（頁面上請用「回報 bug」：先看過會公開的內容）。只寫這台電腦上的回報編號，不連網。"""
     emit(feedback.build_report(repo_paths=_feedback_repo_paths(), where="命令列"))
 
 

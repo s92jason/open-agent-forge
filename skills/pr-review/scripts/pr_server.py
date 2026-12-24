@@ -13,7 +13,7 @@
 - 草稿、忽略的意見、「已看」與合併的結果存在 PR 的長期狀態目錄（``review.json``），關掉瀏覽器或換一輪都還在。
 - 「問 AI」（``/api/ai/*``）由 ``pr_ask.AskService`` 處理：回答只有使用者自己看得到，不會自己變成留言、也不會送到 Gitea。
   提問的回應是逐行的 JSON（``application/x-ndjson``），回答邊產生邊送；頁面關掉時服務會發現連線斷了，停止那次提問。
-- 「回報 pr-review 的 bug」與「我回報過的」（``/api/feedback/*``）由 ``pr_feedback`` 處理：寫到一半的內容、
+- 「回報 bug」與「我的回報」（``/api/feedback/*``）由 ``pr_feedback`` 處理：寫到一半的內容、
   確認會公開的那一份（送出的一定是它）、預先填好的 GitHub 表單網址，以及看進度。登入 GitHub 的人可以直接在頁面上送出與回覆
   （``pr_feedback_login``、``pr_feedback_send``）；頁面只看得到帳號名稱，憑證不離開服務。
   這裡發生的錯誤（500）會記下來並回傳編號，頁面的「回報這個錯誤」帶上那一筆。
@@ -208,7 +208,7 @@ class ReviewService:
         ``storage(action)`` 是設定的「暫存空間」：``"status"`` 回傳現在的樣子，``"clean"`` 照規則清一次；
         ``projects`` 回傳用過的每個專案（``[{"id", "name", "path"}]``），設定的「每個專案問哪一家」用；
         ``schedule(action, payload)`` 是設定的「排程預先分析」：``status``、``save``、``run``（現在試跑一次）、``project``；
-        ``repo_root`` 是這個專案的資料夾，「回報 pr-review 的 bug」用它認出要換成代稱的 owner／repo 與路徑。"""
+        ``repo_root`` 是這個專案的資料夾，「回報 bug」用它認出要換成代稱的 owner／repo 與路徑。"""
         self._remember = remember
         self._repo_root = repo_root
         self._schedule = schedule
@@ -559,7 +559,7 @@ class ReviewService:
             "prerun_defaults": {"limit": cfg.DEFAULT_PRERUN_LIMIT, "max_limit": cfg.MAX_PRERUN_LIMIT},
         }
 
-    # ------------------------------------------------------------------ 回報 pr-review 的 bug、我回報過的
+    # ------------------------------------------------------------------ 回報 bug、我的回報
 
     def repo_paths(self) -> List[Path]:
         """這個專案的資料夾（回報時用來認出要換成代稱的名稱）；不知道時是空的。"""
@@ -589,41 +589,42 @@ class ReviewService:
         return result
 
     def feedback_state(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
-        """打開側欄、分頁重新看得見時：寫到一半的內容、在哪一步、一定會附上的版本與環境、最近的錯誤（換過代稱的那一版）、
-        入口的兩個數，以及頁面要的約定（必填、欄位名稱、等級的說明）。"""
+        """打開側欄、分頁重新看得見時：寫到一半的內容、在哪一步、一定會附上的版本與環境、會一起附上的錯誤訊息與檔案、
+        入口的標記要的數，以及頁面要的約定（必填、欄位名稱、等級的說明）。"""
         context = self._feedback_context()
         return {"ok": True, "draft": feedback.draft_view(feedback.load_draft(), context), "entry": feedback.page_state(),
                 "contract": feedback.page_contract(), "github": github_login.state()}
 
     def feedback_draft(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """存寫到一半的內容、回到第 1 步、換成「回報這個錯誤」的那一筆、再寫一則。帶上次讀到的版本號，對不上就不存。"""
+        """存寫到一半的內容、附上或拿掉文字檔、記下打算貼幾張截圖（只有張數，圖不會送到這裡）、回到寫內容的那一步、
+        換成「回報這個錯誤」的那一筆、再寫一則。帶上次讀到的版本號，對不上就不存。"""
         context = self._feedback_context()
-        patch = {key: payload[key] for key in ("fields", "attach_error", "error_ref", "step", "reset") if key in payload}
+        patch = {key: payload[key] for key in ("fields", "attach_error", "error_ref", "file", "shots", "step", "reset") if key in payload}
         base = payload.get("base") if isinstance(payload.get("base"), int) else None
         result = feedback.update_draft(patch, base, state_dir=context["state_dir"])
         if not result.get("ok"):
             return self._draft_reply(result, context)
         draft = result["draft"]
-        changed = "error_ref" in patch or patch.get("reset") is True or patch.get("step") == "write"
+        changed = bool({"error_ref", "file", "attach_error"} & set(patch)) or patch.get("reset") is True or patch.get("step") == "write"
         return {"ok": True, "version": draft["version"], "step": draft["step"],
                 **({"draft": feedback.draft_view(draft, context)} if changed else {})}
 
     def feedback_preview(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """第 2 步：照送出的樣子產生一份（記在草稿裡，編號是全文的 sha256），回傳給頁面顯示。"""
+        """「預覽公開內容」：照送出的樣子產生一份（記在草稿裡，編號是全文的 sha256），回傳給頁面顯示。"""
         context = self._feedback_context()
         base = payload.get("base") if isinstance(payload.get("base"), int) else None
         return self._draft_reply(feedback.preview(base, context), context)
 
     def feedback_toggle(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """「不是，改回來」「換成代稱」：這個字換不換，預覽與編號重新產生。"""
+        """「用原本的名稱」「換成代稱」：這個字換不換，預覽與編號重新產生。"""
         return feedback.toggle_name(str(payload.get("key") or ""), str(payload.get("preview") or ""), self._feedback_context())
 
     def feedback_send(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """送出剛才顯示的那一份（頁面只傳編號）：存進回報清單、清掉草稿，回傳 GitHub 表單的網址。不替使用者送出。"""
-        return feedback_send.send_by_form(str(payload.get("preview") or ""), self._feedback_context())
+        return feedback_send.send_by_form(str(payload.get("preview") or ""), self._feedback_context(), shots=payload.get("shots"))
 
     def feedback_unsend(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """第 3 步的「回去修改」：把那一份放回草稿、回到第 1 步，移除那一則還沒送出的。"""
+        """送出之後的「回去修改」：把那一份放回草稿、回到寫內容的那一步，移除那一則還沒送出的。"""
         context = self._feedback_context()
         base = payload.get("base") if isinstance(payload.get("base"), int) else None
         result = feedback.unsend(str(payload.get("report") or ""), base)
@@ -640,7 +641,7 @@ class ReviewService:
         return feedback.reply_preview(str(payload.get("report") or ""), str(payload.get("text") or ""), self._feedback_context())
 
     def feedback_reply_toggle(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """回覆的「不是，改回來」「換成代稱」。"""
+        """回覆的「用原本的名稱」「換成代稱」。"""
         return feedback.reply_toggle(str(payload.get("report") or ""), str(payload.get("key") or ""),
                                      str(payload.get("preview") or ""), self._feedback_context())
 
@@ -649,7 +650,7 @@ class ReviewService:
         return feedback.reply_copy(str(payload.get("report") or ""), str(payload.get("preview") or ""))
 
     def feedback_status(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """「我回報過的」：每一則的進度，結果快取幾分鐘；``refresh`` 是使用者按了「重新查」。
+        """「我的回報」：每一則的進度，結果快取幾分鐘；``refresh`` 是使用者按了「重新查」。
 
         登入 GitHub 的人用他的身分查（每小時 5000 次），沒登入的不登入查（同一個網路共用 60 次）。"""
         who = github_login.logged_in()
@@ -667,7 +668,8 @@ class ReviewService:
     def feedback_submit(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """「公開送出」：用登入的帳號送出剛才顯示的那一份（只認編號）。``check`` 是上次沒等到回應，只查有沒有送出去。"""
         return self._with_login(feedback_send.send(str(payload.get("preview") or ""), self._feedback_context(),
-                                                   only_check=payload.get("check") is True, shown_as=str(payload.get("as") or "")))
+                                                   only_check=payload.get("check") is True, shown_as=str(payload.get("as") or ""),
+                                                   shots=payload.get("shots")))
 
     def feedback_reply_send(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """「公開送出回覆」：用登入的帳號在那一則底下留言（只認預覽過的編號）。"""
@@ -676,9 +678,9 @@ class ReviewService:
         return self._with_login({**result, "entry": feedback.page_state()})  # 回覆過的不再算進入口的「要你補充」
 
     def feedback_login(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """開始登入：要一組驗證碼，或沿用還能用的那一組。``renew`` 是「換一組新的」。"""
+        """開始登入：要一組驗證碼，或沿用還能用的那一組。``renew`` 是「換一組新的」，``switch`` 是「換帳號」。"""
         try:
-            return {"ok": True, "github": github_login.start(renew=payload.get("renew") is True)}
+            return {"ok": True, "github": github_login.start(renew=payload.get("renew") is True, switch=payload.get("switch") is True)}
         except github_login.GitHubError as error:
             return self._with_login({"ok": False, "problem": error.kind,
                                      "message": github_login.START_PROBLEMS.get(error.kind, github_login.START_REFUSED)})
@@ -688,21 +690,29 @@ class ReviewService:
         return {"ok": True, "github": github_login.poll()}
 
     def feedback_login_cancel(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
-        """登入頁的「回上一步」：這一組驗證碼不要了。"""
+        """登入頁的「返回」：這一組驗證碼不要了；換帳號時原本的登入還在。"""
         return {"ok": True, "github": github_login.cancel()}
 
     def feedback_logout(self, _payload: Dict[str, Any]) -> Dict[str, Any]:
         """登出：刪掉這台電腦上的登入資料。"""
         return {"ok": True, "github": github_login.logout()}
 
+    def feedback_shots_check(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """「還差截圖」的畫面問：使用者貼到 GitHub 上了沒。"""
+        return {**feedback_send.check_shots(str(payload.get("report") or "")), "entry": feedback.page_state()}
+
+    def feedback_shots_drop(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """「不放截圖了」：這一則不再提醒。"""
+        return {**feedback_send.drop_shots(str(payload.get("report") or "")), "entry": feedback.page_state()}
+
     def feedback_seen(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """使用者看過了「我回報過的」：記下每一則現在的進度，有結果的之後不再出現在入口上。"""
+        """使用者看過了「我的回報」：記下每一則現在的進度，有結果的之後不再出現在入口上。"""
         rows = payload.get("reports")
         feedback.mark_seen(rows if isinstance(rows, list) else [])
         return {"ok": True, "entry": feedback.page_state()}
 
     def feedback_remove(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """從「我回報過的」拿掉一則（只刪這台電腦的紀錄，GitHub 上的 issue 不動）。"""
+        """從「我的回報」拿掉一則（只刪這台電腦的紀錄，GitHub 上的 issue 不動）。"""
         report_id = str(payload.get("id") or "")
         if not feedback.remove_report(report_id):
             return {"ok": False, "message": "找不到這一則。"}
@@ -1397,8 +1407,8 @@ def make_server(
         "/api/ai/files": service.ai.files,
         "/api/ai/stop": service.ai_stop,
         "/api/ai/delete": service.ai_delete,
-        # 回報 pr-review 的 bug：寫到一半的內容、第 2 步的那一份、改回來、送出（給表單網址）、回去修改、複製；
-        # 我回報過的：看進度、記下看過了、拿掉一則、回覆；記下頁面上的錯誤
+        # 回報 bug：寫到一半的內容、會公開的那一份、改回來、送出（給表單網址）、回去修改、複製；
+        # 我的回報：看進度、記下看過了、拿掉一則、回覆；記下頁面上的錯誤
         "/api/feedback/state": service.feedback_state,
         "/api/feedback/draft": service.feedback_draft,
         "/api/feedback/preview": service.feedback_preview,
@@ -1420,9 +1430,12 @@ def make_server(
         "/api/feedback/login/poll": service.feedback_login_poll,
         "/api/feedback/login/cancel": service.feedback_login_cancel,
         "/api/feedback/logout": service.feedback_logout,
+        # 截圖由使用者自己貼到 GitHub：這裡只查貼好了沒，圖本身不會送到服務
+        "/api/feedback/shots/check": service.feedback_shots_check,
+        "/api/feedback/shots/drop": service.feedback_shots_drop,
     }
     login_paths = {"/api/feedback/submit", "/api/feedback/reply/send", "/api/feedback/login", "/api/feedback/login/poll",
-                   "/api/feedback/login/cancel", "/api/feedback/logout"}
+                   "/api/feedback/login/cancel", "/api/feedback/logout", "/api/feedback/shots/check"}
     # 回應是逐行的 JSON、邊產生邊送的端點
     streams: Dict[str, Callable[[Dict[str, Any], Callable[[Dict[str, Any]], None], CancelToken], None]] = {
         "/api/ai/ask": service.ai_ask,
@@ -1588,7 +1601,7 @@ def make_server(
                     self._send(200, service.page().encode("utf-8"), "text/html; charset=utf-8")
                 except Exception as exc:  # noqa: BLE001 - 把原因顯示在頁面上
                     feedback.record_error(f"頁面產生失敗：{exc.__class__.__name__}: {exc}", "review 服務")
-                    # 頁面打不開就按不到「回報 pr-review 的 bug」：在這裡直接給回報連結（沒有第 2 步，看起來像內部的名稱直接換掉）
+                    # 頁面打不開就按不到「回報 bug」：在這裡直接給回報連結（沒有預覽，看起來像內部的名稱直接換掉）
                     link = feedback.report_url_or_none(repo_paths=service.repo_paths(), where="review 頁面",
                                                        state_dirs=[str(service.state_dir)])
                     extra = (f"\n\n要回報這個問題，請打開這個連結，在 GitHub 上看過內容再送出：\n{link}\n{feedback.FORM_TYPING_NOTE}"

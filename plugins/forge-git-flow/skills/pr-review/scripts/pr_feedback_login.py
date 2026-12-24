@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""登入 GitHub：讓「回報 pr-review 的 bug」可以直接在頁面上公開送出與回覆。登入是選用的，沒登入的人照舊用 GitHub 的表單。
+"""登入 GitHub：讓「回報 bug」可以直接在頁面上公開送出與回覆。登入是選用的，沒登入的人照舊用 GitHub 的表單。
 
 需求來源：2026-12-21 定案的登入做法（規格 §5.3、§8.12）。用 GitHub App 的 device flow，只需要約定檔裡公開的 client ID，
 不需要 client secret 或 private key。設計上的幾條界線：
@@ -13,6 +13,10 @@
   兩個行程同時續期會互相作廢，所以拿到鎖之後先重讀檔，別人續好了就直接用。
 - **登入到一半也存成檔**（``github-login-pending.json``）：關掉側欄再打開、換到別的 PR 的頁面，看到的是同一組驗證碼。
   輪詢的間隔記在檔裡，開幾個頁面都不會比 GitHub 允許的更頻繁。
+- **換帳號時原本的登入留到換好為止**（2026-12-23 規格 §5）：換到一半只寫登入到一半的那個檔（``switching``），成功了才蓋過登入的檔；
+  取消、過期、失敗、換到不能用的帳號，原本的照樣能送。
+- **公司管理的帳號不留憑證**：GitHub 不讓這種帳號（名稱結尾是底線加公司的代碼）在公司以外的專案開回報或留言。
+  一知道是誰就停，憑證不寫進硬碟；1.11.0 已經存下來的，讀到時刪掉。
 - **沒有 client ID 就沒有這個功能**：:func:`state` 回傳 None，頁面不出現任何登入的東西。
 """
 from __future__ import annotations
@@ -44,6 +48,8 @@ DEFAULT_CODE_SECONDS = 900
 _CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9._\-]{8,80}$")
 _USER_CODE_RE = re.compile(r"^[A-Z0-9]{2,8}(?:-[A-Z0-9]{2,8})*$")
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_.\-]{10,500}\Z")
+# 公司管理的帳號（Enterprise Managed Users）：名稱是「識別名_代碼」，代碼 3～8 個英數字；個人帳號的名稱不能有底線（GitHub 官方文件）
+_MANAGED_RE = re.compile(r"_[A-Za-z0-9]{3,8}\Z")
 _LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_\-]{0,99})(?:\[bot\])?$")
 
 
@@ -51,14 +57,16 @@ class GitHubError(Exception):
     """GitHub 沒有照要求做。``kind``：
 
     ``offline`` 連不到（確定沒有送到）、``unsure`` 送出之後沒等到回應（不知道有沒有做）、``limited`` 被限流（``retry_at``）、
-    ``expired`` 登入過期、``forbidden`` 這個帳號或 App 沒有權限、``refused`` 其他的拒絕、``writer`` 這個帳號改得動公開庫（不保存登入）。
+    ``expired`` 登入過期、``forbidden`` 這個帳號或 App 沒有權限、``refused`` 其他的拒絕、``writer`` 這個帳號改得動公開庫（不保存登入）、
+    ``managed`` 公司管理的帳號（不保存登入，``who`` 是帳號名稱）。
     """
 
-    def __init__(self, kind: str, retry_at: Optional[float] = None, status: Optional[int] = None) -> None:
+    def __init__(self, kind: str, retry_at: Optional[float] = None, status: Optional[int] = None, who: Optional[str] = None) -> None:
         super().__init__(f"GitHub：{kind}" + (f"（{status}）" if status else ""))
         self.kind = kind
         self.retry_at = retry_at
         self.status = status
+        self.who = who
 
 
 # --------------------------------------------------------------------------- 對 GitHub 發請求
@@ -165,8 +173,24 @@ def _read(name: str) -> Optional[Dict[str, Any]]:
 
 
 def _saved() -> Optional[Dict[str, Any]]:
+    """存下來的登入（可能過期了）。公司管理的帳號當作沒有登入：它送不出去。"""
     saved = _read(LOGIN_FILE)
-    return saved if saved and isinstance(saved.get("login"), str) and _LOGIN_RE.match(saved["login"]) else None
+    login = saved.get("login") if saved else None
+    return saved if isinstance(login, str) and _LOGIN_RE.match(login) and not _MANAGED_RE.search(login) else None
+
+
+def _forget_managed() -> None:
+    """1.11.0 還認不出公司管理的帳號，可能已經存了它的憑證：刪掉，留下原因給登入頁。拿到鎖之後重讀，別的視窗可能剛換好帳號。"""
+    def found() -> Optional[str]:
+        login = (_read(LOGIN_FILE) or {}).get("login")
+        return login if isinstance(login, str) and _LOGIN_RE.match(login) and _MANAGED_RE.search(login) else None
+
+    if found():
+        with feedback.locked("login"):
+            who = found()
+            if who:
+                _remove(LOGIN_FILE)
+                _write(PENDING_FILE, {"client_id": client_id(), "status": "managed", "who": who})
 
 
 # --------------------------------------------------------------------------- 頁面看得到的
@@ -180,22 +204,30 @@ def _pending_view(pending: Optional[Dict[str, Any]], now: float) -> Optional[Dic
         status = "expired"
     return {"code": pending.get("user_code") if status == "waiting" else None, "status": status,
             "minutes": DEFAULT_CODE_SECONDS // 60 if not pending.get("minutes") else pending["minutes"],
-            "interval": pending.get("interval") or DEFAULT_INTERVAL}
+            "interval": pending.get("interval") or DEFAULT_INTERVAL, "who": pending.get("who") if status == "managed" else None,
+            "offline": status == "waiting" and bool(pending.get("offline"))}
 
 
 def state(now: Optional[float] = None) -> Optional[Dict[str, Any]]:
     """頁面要的全部：登入的帳號名稱、登入過期了沒、登入到一半的驗證碼與進度。沒有 client ID 時是 None。
 
+    ``switching``：已經登入、正在換成別的帳號（``login`` 是原本的，還能用）。``signed_at`` 是登入的時間：換到同一個帳號時
+    名稱一樣，頁面靠它知道換好了。
+
     這是唯一會離開服務的登入資料，欄位一個一個列出來：以後檔裡多存了什麼，都不會自己跑到頁面上。"""
     if client_id() is None:
         return None
     moment = time.time() if now is None else now
+    _forget_managed()
     read_at = time.time()  # 讀檔之前記：頁面拿它認出晚到的舊回應
-    saved = _saved()
+    saved, pending = _saved(), _read(PENDING_FILE)
     expired = bool(saved and saved.get("expired"))
+    good = bool(saved) and not expired
+    switching = good and bool(pending and pending.get("switching"))
     app = feedback.contract().get("github_app") or {}
-    return {"at": read_at, "login": saved["login"] if saved and not expired else None, "expired": expired,
-            "pending": None if saved and not expired else _pending_view(_read(PENDING_FILE), moment),
+    return {"at": read_at, "login": saved["login"] if saved and good else None, "expired": expired,
+            "signed_at": saved.get("saved_at") if saved and good else None, "switching": switching,
+            "pending": None if good and not switching else _pending_view(pending, moment),
             "code_url": f"{feedback.GITHUB_WEB}/login/device", "signup_url": app.get("signup_url") or f"{feedback.GITHUB_WEB}/signup",
             "revoke_url": app.get("revoke_url") or f"{feedback.GITHUB_WEB}/settings/apps/authorizations"}
 
@@ -203,15 +235,18 @@ def state(now: Optional[float] = None) -> Optional[Dict[str, Any]]:
 # --------------------------------------------------------------------------- 登入
 
 
-def start(renew: bool = False, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
-    """開始登入：要一組驗證碼。已經登入、或已經有一組還能用的就沿用（``renew`` 是使用者按了「換一組新的」）。"""
+def start(renew: bool = False, switch: bool = False, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """開始登入：要一組驗證碼。已經有一組還能用的就沿用，兩個分頁看到同一組（``renew`` 是使用者按了「換一組新的」）。
+
+    ``switch``：已經登入，要換成別的帳號。沒有這個的話，已經登入就直接回現在的狀態。"""
     app = client_id()
     if app is None:
         return None
     moment = time.time() if now is None else now
     with feedback.locked("login"):
         saved = _saved()
-        if saved and not saved.get("expired"):
+        good = bool(saved) and not (saved or {}).get("expired")
+        if good and not switch:
             return state(moment)
         view = _pending_view(_read(PENDING_FILE), moment)
         if view and view["status"] == "waiting" and not renew:
@@ -226,7 +261,7 @@ def start(renew: bool = False, now: Optional[float] = None) -> Optional[Dict[str
         interval = _positive(made.get("interval"), DEFAULT_INTERVAL)
         _write(PENDING_FILE, {"client_id": app, "user_code": user_code, "device_code": device_code, "status": "waiting",
                               "expires_at": moment + seconds, "minutes": max(1, seconds // 60), "interval": interval,
-                              "next_poll_at": moment + interval})
+                              "next_poll_at": moment + interval, "switching": good})
         return state(moment)
 
 
@@ -237,7 +272,7 @@ def _positive(value: Any, default: int) -> int:
 def poll(now: Optional[float] = None) -> Optional[Dict[str, Any]]:
     """問一次 GitHub 使用者完成了沒，回傳 :func:`state`。還沒到 GitHub 允許的間隔就不問。
 
-    連不到 GitHub 時照樣回現在的狀態：驗證碼還有效，下一次再問。"""
+    連不到 GitHub 時照樣回現在的狀態（多一個 ``offline``，頁面寫得出來）：驗證碼還有效，下一次再問。"""
     app = client_id()
     if app is None:
         return None
@@ -254,8 +289,9 @@ def poll(now: Optional[float] = None) -> Optional[Dict[str, Any]]:
         except GitHubError as exc:
             if exc.retry_at:
                 pending["next_poll_at"] = max(pending["next_poll_at"], exc.retry_at)
-            _write(PENDING_FILE, pending)
+            _write(PENDING_FILE, {**pending, "offline": True})
             return state(moment)
+        pending.pop("offline", None)
         answer = answer if isinstance(answer, dict) else {}
         if _TOKEN_RE.match(str(answer.get("access_token") or "")):
             tokens = _tokens(answer, moment)
@@ -263,7 +299,9 @@ def poll(now: Optional[float] = None) -> Optional[Dict[str, Any]]:
                 login = _who(tokens["access_token"], moment)
             except GitHubError as exc:
                 # 問不到是誰就不算登入。這一組驗證碼已經換成憑證、不能再用一次：留下原因，頁面才說得出為什麼
-                _write(PENDING_FILE, {"client_id": app, "status": exc.kind if exc.kind in ("writer", "unchecked") else "failed"})
+                # 換帳號時原本的登入沒有動過，還能用
+                _write(PENDING_FILE, {"client_id": app, "status": exc.kind if exc.kind in ("writer", "unchecked", "managed") else "failed",
+                                      "switching": bool(pending.get("switching")), "who": exc.who})
                 return state(moment)
             _write(LOGIN_FILE, {"schema_version": 1, "client_id": app, "login": login, "saved_at": rs.now_iso(), **tokens})
             _remove(PENDING_FILE)
@@ -304,6 +342,8 @@ def _who(token: str, moment: float) -> str:
     login = str((user if isinstance(user, dict) else {}).get("login") or "")
     if not _LOGIN_RE.match(login):
         raise GitHubError("refused")
+    if _MANAGED_RE.search(login):  # 先看名稱：公開庫的權限不用問了，問了也是沒有
+        raise GitHubError("managed", who=login)
     if (spec.get("github_app") or {}).get("refuse_writers") is not False:
         repo = call(f"{feedback.GITHUB_API}/repos/{spec['repo']}", token=token, now=moment)
         rights = (repo if isinstance(repo, dict) else {}).get("permissions")
@@ -325,7 +365,7 @@ START_REFUSED = "GitHub 現在不能登入。你寫的內容還在。"
 
 
 def cancel(now: Optional[float] = None) -> Optional[Dict[str, Any]]:
-    """登入頁的「回上一步」：這一組驗證碼不要了。剛好在這時候登入完成的，照登入完成算。"""
+    """登入頁的「返回」：這一組驗證碼不要了，換帳號的話原本的登入還在。剛好在這時候登入完成的，照登入完成算。"""
     with feedback.locked("login"):
         _remove(PENDING_FILE)
     return state(now)

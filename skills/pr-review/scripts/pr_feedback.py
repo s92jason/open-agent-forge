@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
-"""「回報 pr-review 的 bug」與「我回報過的」：在頁面上寫好、確認過會公開的內容再送出；看每一則的進度。
+"""「回報 bug」與「我的回報」：在頁面上寫好、確認過會公開的內容再送出；看每一則的進度。
 
-需求來源：2026-12-17 定案的「回報→自動修」第 3 步；2026-12-21 的頁面改版第一段（規格 §3，與第二次獨立審查後補的 §8）。
+需求來源：2026-12-17 定案的「回報→自動修」第 3 步；2026-12-21 的頁面改版第一段（規格 §3，與第二次獨立審查後補的 §8）；
+2026-12-23 改版成兩欄、可以附檔與截圖（``docs/forge-git-flow/pr-review-feedback-ui-3/handoff.md``）。
 設計上的幾條界線：
 
 - **兩種送法**：這個檔管的是到 GitHub 的表單送出（只產生預先填好的網址，不用登入）。登入過 GitHub 的人直接在頁面上
   公開送出與回覆，在 ``pr_feedback_send``；登入與憑證在 ``pr_feedback_login``。兩種送的都是這裡產生的同一份預覽。
-- **送出去的一定是預覽過的那一份**（§3.3、§8.1）：第 2 步的內容由這裡產生、記在草稿裡，編號是那一份全文的 sha256。
+- **送出去的一定是預覽過的那一份**（§3.3、§8.1）：會公開的內容由這裡產生、記在草稿裡，編號是那一份全文的 sha256。
   送出、複製、打開表單都只帶編號；編號不等於草稿最新的那一份就不動作。
+- **附上的文字檔只留最後幾行**，整份先遮過憑證才截、才寫進草稿。**截圖不會送到這裡**：圖只在頁面的記憶體裡，
+  由使用者自己貼到 GitHub；這裡只記還差幾張（貼到一半關掉頁面，才提醒得了）。
 - **草稿是所有 PR 共用的一個檔**（``draft.json``）：每個 PR 的服務是不同的行程，讀改寫一律拿檔案鎖（:func:`locked`）。
   草稿帶版本號，頁面存檔時帶上次讀到的版本，對不上就不存、回最新的內容（不合併，畫面上看到的就是檔裡的）。
 - **公開前先遮**（:class:`Masker`，§3.5、§8.3）：先解碼到不再變化、再遮憑證、最後換代稱（``主機 A``、``專案 A``…）。
-  確定是內部的（主機與網址、``owner/repo``、本機路徑、email、IP）只寫類別、不能改回來；
-  看起來像但不確定的（單一個 owner 或 repo 名、分支、PR 標題裡的詞、檔名、人名）預設也換掉，使用者可以改回來再換回去。
+  確定是內部的（主機與網址、``owner/repo``、本機路徑、email、IP）與看起來像的（單一個 owner 或 repo 名、分支、
+  PR 標題裡的詞、檔名、人名）預設都換掉；每一個都看得到原本的字、可以改回來再換回去。只有憑證不給原字、也不能改回來。
   範圍是「草稿編輯過的每一個 PR，加上現在這一個」。``@名字`` 與 ``#數字`` 用反引號包起來，GitHub 才不會通知別人或連到別的 issue。
 - **按下送出的那一刻**（§8.4）：預覽過的那一份連同編號存進 ``reports.json`` 的那一則，草稿清掉；之後重新打開表單用存下來的那一份。
-- **我回報過的不另外查事件**（§8.7）：列出所有回報是一個請求，結果快取 :data:`STATUS_TTL_SECONDS` 秒；
+- **我的回報不另外查事件**（§8.7）：列出所有回報是一個請求，結果快取 :data:`STATUS_TTL_SECONDS` 秒；
   送出與結束的時間來自 issue，中間每一步記這台電腦第一次查到的時間。不登入每個對外 IP 每小時只有 60 次。
 - **約定只有一份**：標籤、表單欄位、必填、等級的說明、回報編號的格式都讀 ``references/feedback.json``，不寫死成 pr-review。
 - **長期狀態放 XDG data**（回報編號是之後認 issue 的唯一線索），快取（``issues.json``）可以隨時刪。
@@ -54,7 +57,7 @@ SKILL_DIR = SCRIPT_DIR.parent
 CONTRACT_PATH = SKILL_DIR / "references" / "feedback.json"
 GITHUB_WEB = "https://github.com"
 GITHUB_API = "https://api.github.com"
-# 我回報過的：查過的結果留多久（秒）。不登入每小時只有 60 次，辦公室共用 IP 時要省著用
+# 我的回報：查過的結果留多久（秒）。不登入每小時只有 60 次，辦公室共用 IP 時要省著用
 STATUS_TTL_SECONDS = 300
 # 「重新查」「我送出了，查一次」最短間隔：再按寫「剛查過，一分鐘後可以再查。」
 MIN_REFRESH_SECONDS = 60
@@ -64,14 +67,21 @@ UNSENT_DAYS = 3
 REUSE_SECONDS = 600
 # 帶進回報的錯誤要多新
 ERROR_FRESH_SECONDS = 7 * 86400
+# 一天內的錯誤預設附上（使用者可以拿掉）；更舊的不替他附，但可以自己加
+ERROR_ATTACH_SECONDS = 86400
 MAX_ERROR_CHARS = 4000
 # 留幾筆最近的錯誤（「回報這個錯誤」用編號找回那一筆，§8.9）
 RECENT_ERRORS = 5
 # GitHub 的網址太長會被拒絕；留一點餘裕。一個中文字在網址裡佔 9 個字元，大約 700 多個中文字就滿（§8.5）
 MAX_URL_CHARS = 7000
 MAX_TITLE_CHARS = 200
-MAX_FIELD_CHARS = 5000
+# 內文只剩一欄，舊草稿的三欄（各 5,000 字）併進來也放得下
+MAX_FIELD_CHARS = 16000
 MAX_REPLY_CHARS = 5000
+# 附上的文字檔：只公開最後幾行。整則的長度要在 GitHub 的上限（API 的錯誤訊息寫 65536 字）以內
+MAX_FILE_LINES = 40
+MAX_FILE_CHARS = 20000
+MAX_SHOTS = 3
 # 草稿記住在哪幾個 PR 編輯過（代稱的範圍，§8.3）
 MAX_DRAFT_PRS = 20
 REPORTS_FILE = "reports.json"
@@ -83,10 +93,12 @@ REPLIES_FILE = "replies.json"
 # 命令列與頁面打不開時沒有「現在這個 PR」：看這台電腦上最近 review 過的這麼多個 PR
 MAX_KNOWN_STATES = 200
 SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
-# 使用者自己寫的欄位（第 1 步）
-USER_FIELDS = ("title", "steps", "actual", "expected")
+# 使用者自己寫的欄位
+USER_FIELDS = ("title", "actual")
 # 表單的網址放不下時，先拿掉錯誤訊息；還放不下就拿掉所有自己寫的欄位（§8.5）。回報編號、版本、環境一定留著
-LONG_FIELDS = ("steps", "actual", "expected", "error")
+LONG_FIELDS = ("actual", "error")
+# 1.11.0 以前分三欄寫：舊的草稿併成一欄時，每一段前面寫上原本的欄位名稱
+OLD_FIELDS = (("steps", "做了什麼"), ("actual", "實際的結果"), ("expected", "預期的結果"))
 # 登入的人查每一步真正的時間：一次最多查幾則（一則一個請求）
 MAX_EXACT = 10
 # 中間的步驟：記這台電腦第一次查到的時間（§8.7）
@@ -215,24 +227,42 @@ def decode(text: str) -> str:
     return text
 
 
+def _decode_url(url: str) -> str:
+    """一條網址解碼。「使用者:密碼@」裡編碼過的 ``/ ? # @`` 解完再編回去：解開的話看起來像路徑，就認不出那是密碼。"""
+    found = re.match(r"([A-Za-z][A-Za-z0-9+.\-]*://)([^/\s]*)@", url)
+    if not found:
+        return decode(url)
+    login = re.sub(r"[/?#@]", lambda char: urllib.parse.quote(char.group(0), safe=""), decode(found.group(2)))
+    return f"{found.group(1)}{login}@{decode(url[found.end():])}"
+
+
 def _decode_keep_urls(text: str, redact: bool = False) -> str:
     """解碼（:func:`decode`），但網址不會因為解碼斷開：``Payment%20Design`` 解成空白的話，網址的規則就在空白那裡停下、後半段漏掉。
 
     先在原文找出整條網址，網址各自解碼（要遮憑證時也在這裡遮），把會讓網址斷開的字（空白、引號、中文的標點）重新編碼，
     其他的部分照常解碼。寫錯誤紀錄、換代稱、公開前的處理都走這裡，三條路切網址的方式一樣。"""
-    clean = (lambda value: redact_text(decode(value))) if redact else decode
     parts: List[str] = []
+    urls: List[str] = []
     position = 0
     for match in _URL_RE.finditer(text):
-        parts.append(clean(text[position:match.start()]))
-        url = clean(match.group(0))
+        parts.append(_plain(decode(text[position:match.start()])))
+        url = _plain(_decode_url(match.group(0)))
+        url = redact_text(url) if redact else url
         url = re.sub(f"[{_URL_STOP}]", lambda found: urllib.parse.quote(found.group(0)), url)
         if url and url[-1] in ".,;:!?)]}":  # 網址最後的標點不算網址：原本編碼過的要留在網址裡
             url = url[:-1] + urllib.parse.quote(url[-1])
-        parts.append(url)
+        urls.append(url)
+        parts.append(f"https://\ue002{len(urls) - 1}\ue002")
         position = match.end()
-    parts.append(clean(text[position:]))
-    return "".join(parts)
+    parts.append(_plain(decode(text[position:])))
+    # 網址以外的整段一起遮，網址先用記號佔著位置：指令列的密碼常寫在網址後面（curl https://… -u 帳號:密碼），切成幾段看就認不出來
+    whole = redact_text("".join(parts)) if redact else "".join(parts)
+    return re.sub("(?:https://)?\ue002(\\d+)\ue002", lambda found: urls[int(found.group(1))], whole).replace("\ue002", "")
+
+
+def _plain(text: str) -> str:
+    """換代稱時拿私用區的這三個字當暫時的記號：原文裡同樣的字（編碼過的解開之後也是）先拿掉，免得被當成記號。"""
+    return re.sub("[\ue000-\ue002]", "", text)
 
 
 # 前面只看 ASCII 的英數字：Python 的 \w 含中文字，「請@Composable」「第#123 個」要照樣包起來（中文寫作常不留空白）
@@ -319,7 +349,8 @@ CERTAIN_NOTES = {
     "email": "email 地址", "ip": "IP 位址", "secret": "看起來像密碼或金鑰，已經遮掉",
     "url": "網址，連路徑與參數一起換掉", "share": "網路上的共用資料夾", "other_home": "家目錄，路徑裡有使用者名稱",
 }
-# 不確定的：寫出原本的字，說它看起來像什麼
+LOGIN_URL_NOTE = "網址裡有帳號或密碼，整條遮掉"
+# 看起來像、但不確定的
 UNSURE_NOTES = {
     "owner": "組織名稱", "project": "專案名稱", "branch": "分支名稱", "file": "檔案名稱", "person": "人名或帳號",
     "name": "內部的名稱", "url": "公開網站的網址，路徑裡可能有內部的名稱",
@@ -377,7 +408,7 @@ values version view views when where which while will with without work would wr
 """.split())
 MIN_NAME_CHARS = 4
 _DIGITS_ONLY = re.compile(r"^[\d._\-]+$")
-_SENTINEL = re.compile("\ue000(\\d+)\ue001")
+_SENTINEL = re.compile("\ue000(k?)(\\d+)\ue001")
 
 
 def _own_names() -> Set[str]:
@@ -655,10 +686,26 @@ def build_rules(repo_paths: Iterable[Path] = (), home: Optional[Path] = None,
     return [rule for rule in rules if rule is not None]
 
 
+def _has_login(text: str) -> bool:
+    """網址裡帶著「使用者:密碼@」（或只有權杖的「權杖@」）：當成憑證，原本的字不給頁面看，也不能改回來。
+
+    密碼裡直接寫著 ``/`` 的也算（``https://bot:ab/cd@主機``）。``主機:8080/@名字`` 是 port 與路徑，不算。"""
+    if "://" not in text:
+        return False
+    if "@" in text.split("://", 1)[1].split("/", 1)[0]:
+        return True
+    found = _SLASH_LOGIN_RE.search(text)
+    return bool(found) and ("." in found.group("host") or not re.match(r"\d{1,5}/", found.group("password")))
+
+
+_SLASH_LOGIN_RE = re.compile(r"://[^\s/:@]+:(?P<password>[^\s]+)@(?P<host>[^\s/:@?#]+)")
+
+
 class Masker:
     """把這台電腦的名稱換成代稱。同一個名稱在同一則回報裡每次都換成同一個代稱（``專案 A``），類別各自從 A 開始編。
 
-    ``restored`` 是使用者按過「不是，改回來」的字（小寫）：只對不確定的規則有效；確定是內部的照樣換掉。
+    ``restored`` 是使用者按過「用原本的名稱」的字（小寫）：每一種名稱都可以改回來，他看得到原本的字、自己決定。
+    只有憑證不行（``locked``）：遮掉的密碼與金鑰、網址裡的「使用者:密碼@」不給原字，也不能改回來。
     改回來的字也記成一列（:meth:`rows` 的 ``restored``），頁面才能放「換成代稱」讓使用者再換回去。
     用法：``masker(text)`` 只換名稱（先解碼）；:meth:`clean` 先解碼、再遮憑證、最後換名稱（公開前一律走這個）。
     遮不到的：駝峰式寫在一起的名稱（``AcmeBilling``）、跟名稱無關的公司內部用語。所以頁面提醒送出前再看一次。
@@ -671,6 +718,7 @@ class Masker:
         self._index: Dict[Tuple[str, str], int] = {}
         self._letters: Dict[str, int] = {}
         self._hits: Dict[str, Set[int]] = {}
+        self._kept: List[str] = []
 
     def _token(self, label: str, key: str, info: Dict[str, Any]) -> int:
         slot = (label, key)
@@ -688,62 +736,83 @@ class Masker:
         original = match.group(0)
         if rule.skip is not None and rule.skip(original):
             return original
-        # 主機後面接著路徑時，整段一起換掉，代稱照主機算（同一台主機的不同路徑是同一個代稱）
-        named = match.re.groupindex.get("host")
-        base = match.group("host") if named and match.group("host") else original
+        # 主機後面接著路徑時，整段一起換掉，代稱照主機算（同一台主機的不同路徑是同一個代稱）。owner/repo 也是，照 repo 算。
+        # 代稱表那一列只寫 base，改回來時也只放回 base：後面的路徑、前面的組織名稱他沒有看到，不能跟著公開
+        base = self._expand(match.group("host") if "host" in match.re.groupindex else original)
+        owner = ""
+        if rule.kind == "project" and not rule.kinds and "/" in base:
+            owner, base = base.split("/", 1)
         key = (rule.names or {}).get(base.lower(), base.lower())
         kind = (rule.kinds or {}).get(key, rule.kind)
         label = LABELS.get(kind, rule.label) if rule.kinds else rule.label
         note = UNSURE_NOTES.get(kind, rule.note) if rule.kinds else rule.note
-        restored = not rule.certain and key in self.restored
-        index = self._token(label, key, {"kind": kind, "certain": rule.certain, "note": note,
-                                         "original": original, "source": source, "alias": rule.alias,
+        locked = _has_login(self._expand(original))
+        restored = key in self.restored and not locked
+        index = self._token(label, key, {"kind": kind, "certain": rule.certain, "locked": locked,
+                                         "note": LOGIN_URL_NOTE if locked else note,
+                                         "original": "" if locked else base, "alias": rule.alias,
                                          "restored": restored})
         self._hits.setdefault(source, set()).add(index)
-        return original if restored else f"\ue000{index}\ue001"
+        if not restored:
+            return f"\ue000{index}\ue001"
+        if owner:
+            return f"{self._owner(owner, source)}/{self._keep(base)}"
+        rest = original[len(match.group("host")):] if "host" in match.re.groupindex else ""
+        return self._keep(base + ("" if not rest else "/…" if re.search(r"[/?#]", rest) else ":…"))
 
-    @staticmethod
-    def _plain(text: str) -> str:
-        # 換代稱時拿私用區的這兩個字當暫時的記號：使用者自己打的同樣的字先拿掉，免得被當成記號
-        return (text or "").replace("\ue000", "").replace("\ue001", "")
+    def _keep(self, text: str) -> str:
+        """改回來的字用記號保護起來：後面的規則不會把裡面的一段又換掉（改回來的網址裡有主機名）。"""
+        self._kept.append(text)
+        return f"\ue000k{len(self._kept) - 1}\ue001"
+
+    def _owner(self, owner: str, source: str) -> str:
+        """``owner/repo`` 只把 repo 改回來時，前面的 owner 照樣換成代稱；它自己是一列，要另外決定。"""
+        key = owner.lower()
+        restored = key in self.restored
+        index = self._token(LABELS["owner"], key, {"kind": "owner", "certain": True, "locked": False, "note": UNSURE_NOTES["owner"],
+                                                   "original": owner, "alias": None, "restored": restored})
+        self._hits.setdefault(source, set()).add(index)
+        return self._keep(owner) if restored else f"\ue000{index}\ue001"
+
+    def _expand(self, text: str) -> str:
+        """把前面的規則放的記號換回原本的字：代稱表上寫的、用來認是不是同一個名稱的，都要是使用者看得懂的字。"""
+        return _SENTINEL.sub(lambda m: self._kept[int(m.group(2))] if m.group(1) else
+                             self._tokens[int(m.group(2))].get("original") or self._tokens[int(m.group(2))]["alias"], text)
 
     def _apply(self, text: str, source: str) -> str:
         for rule in self._rules:
             text = rule.pattern.sub(lambda m, r=rule: self._replace(r, m, source), text)
-        return _SENTINEL.sub(lambda m: self._tokens[int(m.group(1))]["alias"], text)
+        return _SENTINEL.sub(lambda m: self._kept[int(m.group(2))] if m.group(1) else self._tokens[int(m.group(2))]["alias"], text)
 
     def mask(self, text: str, source: str = "text") -> str:
         """先解碼（網址不斷開），再把名稱換成代稱（不遮憑證；公開前用 :meth:`clean`）。"""
-        return self._apply(_decode_keep_urls(self._plain(text)), source)
+        return self._apply(_decode_keep_urls(text or ""), source)
 
     __call__ = mask
 
     def clean(self, text: str, source: str = "user") -> str:
         """公開前的處理：先解碼、再遮憑證、最後換掉名稱（§3.5：編碼過的憑證不能漏掉）。網址在解碼時不會斷開。"""
-        redacted = _decode_keep_urls(self._plain(text), redact=True)
+        redacted = _decode_keep_urls(text or "", redact=True)
         for kind in PLACEHOLDER_RE.findall(redacted):
             index = self._token("secret", kind, {"kind": "secret", "certain": True, "note": CERTAIN_NOTES["secret"],
-                                                 "original": "", "source": source, "alias": f"［已遮蔽：疑似{kind}］",
-                                                 "restored": False})
+                                                 "original": "", "alias": f"［已遮蔽：疑似{kind}］",
+                                                 "restored": False, "locked": True})
             self._hits.setdefault(source, set()).add(index)
         return self._apply(redacted, source)
 
     def rows(self) -> List[Dict[str, Any]]:
-        """「已經換成代稱」的每一列（照第一次出現的順序）。不確定的附上原本的字與改回來用的鍵；改回來的標 ``restored``。"""
+        """「換成代稱的名稱」的每一列（照第一次出現的順序）：代稱、原本的字（只給使用者自己看）、改回來用的鍵；改回來的標
+        ``restored``。``locked`` 的（憑證）沒有原本的字，也沒有鍵。"""
         used: Set[int] = set()
         for hits in self._hits.values():
             used |= hits
         rows = []
         for index in sorted(used):
             token = self._tokens[index]
-            row: Dict[str, Any] = {"alias": token["alias"], "kind": token["kind"], "certain": bool(token["certain"])}
-            if token["certain"]:
-                row["note"] = token["note"]
-            else:
-                whose = "錯誤訊息裡" if token["source"] == "error" else "你寫"
-                looks = f"看起來像 {token['note']}" if token["note"][:1].isascii() else f"看起來像{token['note']}"
-                row.update(note=f"{whose}的「{token['original']}」，{looks}", key=token["key"],
-                           original=token["original"], restored=bool(token["restored"]))
+            row: Dict[str, Any] = {"alias": token["alias"], "kind": token["kind"], "certain": bool(token["certain"]),
+                                   "locked": bool(token["locked"]), "note": token["note"]}
+            if not token["locked"]:
+                row.update(key=token["key"], original=token["original"], restored=bool(token["restored"]))
             rows.append(row)
         return rows
 
@@ -819,7 +888,53 @@ def _error_text(error: Dict[str, str], mask: Masker) -> str:
         stamp = datetime.fromisoformat(str(error.get("at")).replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d %H:%M")
     except ValueError:
         stamp = str(error.get("at") or "").replace("T", " ")[:16]
-    return f"（{stamp}，{error.get('where') or '不明'}）\n{mask.clean(error['message'], 'error')}"
+    return f"（{stamp}，{error.get('where') or '不明'}）\n{_no_fences(mask.clean(error['message'], 'error'))}"
+
+
+def _no_fences(text: str) -> str:
+    """行首的 ``` 換成一般的引號。這一欄是程式碼區塊，GitHub 的表單固定用三個反引號包：裡面有一樣的一行，區塊就提早結束，
+    後面的 ``@名字``、``#數字`` 會變成真的提及與連結。"""
+    return re.sub(r"^([ \t]*)(`{3,})", lambda found: found.group(1) + "'" * len(found.group(2)), text, flags=re.MULTILINE)
+
+
+# --------------------------------------------------------------------------- 附上的文字檔與截圖
+
+_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+# 控制字元，加上會改變顯示方向的字（公開的內容和看到的要一樣）
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+_CODE_RE = re.compile(r"^(`{3,}|~{3,})[^\n]*\n.*?(?:^\1[`~]*[ \t]*$|\Z)|(`+)(?!`)[^\n]+?(?<!`)\2(?!`)", re.DOTALL | re.MULTILINE)
+_IMAGE_RE = re.compile(r"!\[[^\]\n]*\]\(\s*<?https?://|<img\b[^>]*\bsrc\s*=", re.IGNORECASE)
+
+
+def attached_file(raw: Any) -> Optional[Dict[str, Any]]:
+    """頁面送來的文字檔，換成存進草稿的樣子：檔名、大小、最後 :data:`MAX_FILE_LINES` 行。不能附的回傳 None。
+
+    整份先遮憑證再截：只看最後幾行的話，開頭被切掉的多行金鑰認不出來。沒遮過的字不寫進硬碟。"""
+    if not isinstance(raw, dict) or not isinstance(raw.get("text"), str) or not isinstance(raw.get("name"), str):
+        return None
+    name = " ".join(_CONTROL_RE.sub("", re.split(r"[/\\]", raw["name"])[-1]).split())
+    if not name.lower().endswith((".log", ".txt")):
+        return None
+    text = _CONTROL_RE.sub("", _ANSI_RE.sub("", re.sub("\r\n|[\r\u2028\u2029]", "\n", raw["text"])))
+    lines = _decode_keep_urls(text.rstrip().lstrip("\n"), redact=True).split("\n")
+    kept = "\n".join(lines[-MAX_FILE_LINES:])
+    if not kept.strip():
+        return None
+    size = raw.get("size")
+    return {"name": name[-80:], "size": size if isinstance(size, int) and size >= 0 else len(raw["text"].encode("utf-8")),
+            "text": kept[-MAX_FILE_CHARS:], "cut": len(lines) > MAX_FILE_LINES or len(kept) > MAX_FILE_CHARS}
+
+
+def _file_block(file: Dict[str, Any], mask: Masker) -> Dict[str, str]:
+    """附上的文字檔公開的樣子：檔名與內容都換過代稱。"""
+    name, text = mask.clean(str(file["name"]), "error"), _no_fences(mask.clean(str(file["text"]), "error"))
+    count = len(text.split("\n"))
+    return {"name": f"{name} 的最後 {count} 行" if file.get("cut") else name, "text": text}
+
+
+def count_images(body: Any) -> int:
+    """GitHub 上的一段內文放了幾張圖（貼進去的圖會變成 ``![…](…)`` 或 ``<img …>``）。程式碼區塊裡的不算。"""
+    return len(_IMAGE_RE.findall(_CODE_RE.sub("", str(body or ""))))
 
 
 # --------------------------------------------------------------------------- 本機記下的回報
@@ -843,13 +958,25 @@ def add_report(entry: Dict[str, Any]) -> None:
         save_reports([entry, *reports])
 
 
+def change_report(report_id: str, **change: Any) -> bool:
+    """改一則的紀錄（拿到鎖之後重讀再寫）。沒有這一則時是 False。"""
+    with locked("reports"):
+        reports = load_reports()
+        found = next((r for r in reports if r.get("id") == report_id), None)
+        if found is None:
+            return False
+        found.update(change)
+        save_reports(reports)
+        return True
+
+
 def _prune(reports: List[Dict[str, Any]], now: float) -> List[Dict[str, Any]]:
     """開了表單卻一直沒在 GitHub 上出現的編號，幾天後拿掉。"""
     return [r for r in reports if r.get("issue") or _age_seconds(r.get("created_at"), now) < UNSENT_DAYS * 86400]
 
 
 def remove_report(report_id: str) -> bool:
-    """從「我回報過的」拿掉一則（只刪本機的紀錄，GitHub 上的 issue 不動）。"""
+    """從「我的回報」拿掉一則（只刪本機的紀錄，GitHub 上的 issue 不動）。"""
     with locked("reports"):
         reports = load_reports()
         kept = [r for r in reports if r.get("id") != report_id]
@@ -877,9 +1004,9 @@ def environment_text(gitea_version: Optional[str] = None) -> str:
 
 
 def version_text() -> str:
-    spec = contract()
+    """公開的內容寫的版本：同事認得的是 skill 的名稱（``pr-review 1.12.0``），不是 plugin 的。"""
     version = plugin_version()
-    name = str(spec["plugin"]["name"])
+    name = SKILL_DIR.name
     return f"{name} {version}" if version else f"{name}（讀不到版本，程式指紋 {code_fingerprint()}）"
 
 
@@ -895,7 +1022,7 @@ def issue_url(spec: Dict[str, Any], fields: Dict[str, str], title: str) -> Tuple
     if len(url) <= MAX_URL_CHARS:
         return url, False
     values = dict(fields)
-    for key in ("error", "actual", "steps", "expected"):
+    for key in ("error", "actual"):
         text = values.get(key, "")
         while text and len(_query_url(spec, values, title)) > MAX_URL_CHARS:
             text = text[len(text) // 4 + 1:]
@@ -936,7 +1063,7 @@ def build_report(*, repo_paths: Iterable[Path] = (), gitea_version: Optional[str
                  now: Optional[float] = None, state_dirs: Optional[Iterable[Any]] = None) -> Dict[str, Any]:
     """命令列的 ``report`` 與頁面整個打不開時的連結（§8.11）：回報編號、預先填好的表單網址（帶最近的錯誤）。
 
-    這兩條路沒有第 2 步可以改回來，所以「看起來像內部名稱」的也直接換掉。沒有指定 ``state_dirs`` 時（命令列沒有
+    這兩條路沒有預覽可以改回來，所以「看起來像內部名稱」的也直接換掉。沒有指定 ``state_dirs`` 時（命令列沒有
     「現在這個 PR」）看這台電腦上所有 review 過的 PR。頁面不走這裡（:func:`preview`、:func:`send`）。"""
     spec = contract()
     moment = time.time() if now is None else now
@@ -963,7 +1090,7 @@ def build_report(*, repo_paths: Iterable[Path] = (), gitea_version: Optional[str
             "note": FORM_TYPING_NOTE}
 
 
-# 直接給表單網址的地方（命令列、頁面打不開時、第 3 步）都附這一句（§8.4、§8.11）
+# 直接給表單網址的地方（命令列、頁面打不開時、送出之後）都附這一句（§8.4、§8.11）
 FORM_TYPING_NOTE = "表單上自己打的字是公開的，不會換成代稱。"
 
 
@@ -982,9 +1109,29 @@ STALE_MESSAGE = "內容在別的分頁改過了，請再確認一次。"
 
 
 def empty_draft(version: int = 0) -> Dict[str, Any]:
-    return {"schema_version": 2, "version": version, "updated_at": None,
-            "fields": {key: "" for key in USER_FIELDS}, "attach_error": None, "error_ref": None, "restored": [],
-            "step": "write", "preview": None, "report_id": None, "prs": [], "sent": None}
+    # since：這一則是從哪個版本號開始寫的。頁面靠它認出「換成下一則了」，記憶體裡的圖才不會跟到別則
+    return {"schema_version": 3, "version": version, "since": version, "updated_at": None,
+            "fields": {key: "" for key in USER_FIELDS}, "attach_error": None, "error_ref": None, "file": None, "shots": 0,
+            "restored": [], "step": "write", "preview": None, "report_id": None, "prs": [], "sent": None}
+
+
+def _own_fields(raw: Any) -> Dict[str, str]:
+    """草稿裡自己寫的字。舊版分成三欄（做了什麼、實際的結果、預期的結果）的，併成現在的一欄，一個字都不丟。"""
+    fields = raw if isinstance(raw, dict) else {}
+    text = {key: value for key, value in fields.items() if isinstance(value, str)}
+    actual = text.get("actual", "")
+    if (text.get("steps") or "").strip() or (text.get("expected") or "").strip():
+        actual = "\n\n".join(f"{label}：\n{text[key].strip()}" for key, label in OLD_FIELDS if (text.get(key) or "").strip())
+    return {"title": text.get("title", ""), "actual": actual}
+
+
+def _own_file(raw: Any) -> Optional[Dict[str, Any]]:
+    good = isinstance(raw, dict) and all(isinstance(raw.get(key), str) for key in ("name", "text"))
+    return {"name": raw["name"], "size": raw.get("size") or 0, "text": raw["text"], "cut": bool(raw.get("cut"))} if good else None
+
+
+def _own_shots(raw: Any) -> int:
+    return min(raw, MAX_SHOTS) if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else 0
 
 
 def load_draft() -> Dict[str, Any]:
@@ -995,8 +1142,9 @@ def load_draft() -> Dict[str, Any]:
         return draft
     if isinstance(raw.get("version"), int):
         draft["version"] = raw["version"]
-    fields = raw.get("fields") if isinstance(raw.get("fields"), dict) else {}
-    draft["fields"] = {key: fields[key] if isinstance(fields.get(key), str) else "" for key in USER_FIELDS}
+    draft["since"] = raw["since"] if isinstance(raw.get("since"), int) else 0
+    draft["fields"] = _own_fields(raw.get("fields"))
+    draft["file"], draft["shots"] = _own_file(raw.get("file")), _own_shots(raw.get("shots"))
     if raw.get("attach_error") in (True, False):
         draft["attach_error"] = raw["attach_error"]
     for key in ("error_ref", "updated_at", "sent", "report_id"):
@@ -1006,8 +1154,8 @@ def load_draft() -> Dict[str, Any]:
     draft["prs"] = [str(item) for item in raw.get("prs") or [] if isinstance(item, str)][:MAX_DRAFT_PRS]
     if raw.get("step") in ("write", "confirm", "sent"):
         draft["step"] = raw["step"]
-    if isinstance(raw.get("preview"), dict):
-        draft["preview"] = raw["preview"]
+    if isinstance(raw.get("preview"), dict) and isinstance(raw["preview"].get("blocks"), list):
+        draft["preview"] = raw["preview"]  # 舊版產生的預覽（欄位不同、沒有 blocks）不能照著送，回到寫內容的那一步
     if draft["step"] == "confirm" and not draft["preview"]:
         draft["step"] = "write"
     if draft["step"] == "sent" and not draft["sent"]:
@@ -1036,20 +1184,30 @@ def _draft_error(draft: Dict[str, Any], now: Optional[float] = None) -> Optional
     return last_error(now)
 
 
-def _attach(draft: Dict[str, Any]) -> bool:
-    """要不要附上錯誤訊息：使用者勾過的照他的；沒勾過時，從「回報這個錯誤」進來的預設勾，從入口進來的預設不勾（§8.2）。"""
+def _attach(draft: Dict[str, Any], error: Optional[Dict[str, str]], now: Optional[float] = None) -> bool:
+    """要不要附上錯誤訊息：使用者選過的照他的。沒選過時，從「回報這個錯誤」進來的、或一天內剛發生的預設附上，
+    他在「會一起附上」看得到、可以拿掉；更舊的、已經跟著別的一則送出去的不替他附（同一個錯誤不用公開兩次）。"""
+    if not error:
+        return False
     if isinstance(draft.get("attach_error"), bool):
         return bool(draft["attach_error"])
-    return bool(draft.get("error_ref"))
+    if draft.get("error_ref"):
+        return True
+    if _age_seconds(error.get("at"), time.time() if now is None else now) >= ERROR_ATTACH_SECONDS:
+        return False
+    # 只看已經在 GitHub 上的：打開過表單、沒有按送出的不算
+    return not any(r.get("error_at") == error.get("at") and r.get("id") != draft.get("report_id") and r.get("issue") for r in load_reports())
 
 
 def update_draft(patch: Dict[str, Any], base: Optional[int], *, state_dir: Optional[str] = None) -> Dict[str, Any]:
     """改寫到一半的回報。``base`` 是頁面上次讀到的版本號，對不上就不存（``conflict``），回最新的草稿讓頁面換成它。
 
-    - ``fields``：``{欄位: 文字}``（第 1 步的四欄）；``attach_error``：要不要附上錯誤訊息（None 回到預設）
-    - ``error_ref``：從「回報這個錯誤」進來，換成那一次的錯誤（寫到一半的內容留著，回到第 1 步，§8.9）
+    - ``fields``：``{欄位: 文字}``（標題與發生了什麼事）；``attach_error``：要不要附上錯誤訊息（None 回到預設）
+    - ``file``：附上的文字檔（``{name, size, text}``，None 是拿掉）；``shots``：打算貼幾張截圖。圖本身不會送到這裡，
+      也不在預覽的那一份裡，所以改張數不讓預覽作廢
+    - ``error_ref``：從「回報這個錯誤」進來，換成那一次的錯誤（寫到一半的內容留著，回到寫內容的那一步，§8.9）
     - ``step``：``"write"``（回去修改）；``reset``：再寫一則（整份清空）
-    內容一改，第 2 步的那一份就作廢（預覽清掉，送出時會被拒絕）。"""
+    內容一改，會公開的那一份就作廢（預覽清掉，送出時會被拒絕）。"""
     with locked("draft"):
         draft = load_draft()
         if base is None or base != draft["version"]:
@@ -1057,6 +1215,9 @@ def update_draft(patch: Dict[str, Any], base: Optional[int], *, state_dir: Optio
         ref = patch.get("error_ref")
         if isinstance(ref, str) and ref and not error_by_ref(ref):
             return {"ok": False, "message": "那一次的錯誤已經找不到了，沒有帶上。你寫的內容還在。"}
+        file = attached_file(patch["file"]) if patch.get("file") is not None else None
+        if patch.get("file") is not None and file is None:
+            return {"ok": False, "bad_file": True, "message": "這個檔案不能附上。可以附 .log 或 .txt 的文字檔。"}
         if patch.get("reset") is True:
             draft = empty_draft(draft["version"])
             _note_pr(draft, state_dir)
@@ -1074,6 +1235,11 @@ def update_draft(patch: Dict[str, Any], base: Optional[int], *, state_dir: Optio
         if "attach_error" in patch and patch["attach_error"] in (True, False, None) and patch["attach_error"] != draft["attach_error"]:
             draft["attach_error"] = patch["attach_error"]
             content = True
+        if "file" in patch and file != draft["file"]:
+            draft["file"] = file
+            content = True
+        if "shots" in patch and draft["step"] != "sent":
+            draft["shots"] = _own_shots(patch["shots"])
         if isinstance(ref, str) and ref:
             draft["error_ref"] = ref
             draft["attach_error"] = None  # 從「回報這個錯誤」進來：預設勾
@@ -1107,49 +1273,49 @@ def _make_preview(draft: Dict[str, Any], spec: Dict[str, Any], context: Dict[str
     title = " ".join(mask.clean(fields["title"], "user").split())
     public = {
         "version": version_text(), "environment": environment_text(context.get("gitea_version")),
-        "steps": quote_mentions(mask.clean(fields["steps"].strip(), "user")),
-        "expected": quote_mentions(mask.clean(fields["expected"].strip(), "user")),
-        "actual": quote_mentions(mask.clean(fields["actual"].strip(), "user")),
-        "error": "",
+        "actual": quote_mentions(mask.clean(fields["actual"].strip(), "user")), "error": "",
     }
+    # 公開的表單只有一欄「錯誤訊息」：文字檔放前面、錯誤訊息在後面；頁面上分成兩塊看
+    blocks = [_file_block(draft["file"], mask)] if draft.get("file") else []
     error = _draft_error(draft, moment)
-    if error and _attach(draft):
-        public["error"] = _error_text(error, mask)
+    attached = bool(error) and _attach(draft, error, moment)
+    if error and attached:
+        blocks.append({"name": "錯誤訊息", "text": _error_text(error, mask)})
+    public["error"] = "\n\n".join(f"{block['name']}：\n{block['text']}" for block in blocks) if draft.get("file") \
+        else "".join(block["text"] for block in blocks)
     public["report_id"] = draft.get("report_id") or new_report_id(spec)  # 同一則沿用同一個回報編號
     full_title = str(spec["title_prefix"]) + title
     rows = mask.rows()
     url, omitted = form_url(spec, public, full_title)
     return {
         "id": _preview_id(full_title, public), "made_at": iso(moment), "title": full_title, "short_title": title,
-        "fields": public, "rows": rows, "aliases": [row["alias"] for row in rows if row["alias"] and row["alias"] != "~"
+        "fields": public, "blocks": blocks, "rows": rows, "aliases": [row["alias"] for row in rows if row["alias"] and row["alias"] != "~"
                                                      and not row.get("restored")],
-        "url": url, "omitted": omitted,
+        "url": url, "omitted": omitted, "error_at": error["at"] if error and attached else None,
     }
 
 
 def _public_preview(made: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if not made:
         return None
-    return {key: made.get(key) for key in ("id", "title", "short_title", "fields", "rows", "aliases", "omitted", "made_at")}
+    return {key: made.get(key) for key in ("id", "title", "short_title", "fields", "blocks", "rows", "aliases", "omitted", "made_at")}
 
 
 def draft_view(draft: Dict[str, Any], context: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
-    """頁面上「寫回報」要的全部：版本號、在哪一步、四欄、一定會附上的版本與環境、最近的錯誤（換過代稱的那一版）、
-    要不要附上、第 2 步的那一份、送出之後的那一則。"""
-    spec = contract()
+    """頁面上「寫回報」要的全部：版本號、在哪一步、兩欄、一定會附上的版本與環境、最近的錯誤什麼時候發生的、要不要附上、
+    附上的文字檔（檔名與大小）、打算貼幾張截圖、會公開的那一份、送出之後的那一則。"""
     error = _draft_error(draft, now)
-    error_view = None
-    if error:
-        mask = masker(restored=draft.get("restored") or [], **_scope(draft, context))
-        error_view = {"text": _error_text(error, mask), "at": error.get("at"), "chosen": bool(draft.get("error_ref"))}
+    file = draft.get("file")
     sent = None
     if draft["step"] == "sent" and draft.get("sent"):
         entry = next((r for r in load_reports() if r.get("id") == draft["sent"]), None)
         if entry:
             sent = sent_view(entry)
     return {
-        "version": draft["version"], "step": draft["step"] if draft["step"] != "sent" or sent else "write",
-        "fields": draft["fields"], "attach_error": _attach(draft) if error else False, "error": error_view,
+        "version": draft["version"], "since": draft["since"], "step": draft["step"] if draft["step"] != "sent" or sent else "write",
+        "fields": draft["fields"], "attach_error": _attach(draft, error, now),
+        "error": {"at": error.get("at"), "chosen": bool(draft.get("error_ref"))} if error else None,
+        "file": {"name": file["name"], "size": file["size"]} if file else None, "shots": draft.get("shots") or 0,
         "version_text": version_text(), "environment": environment_text(context.get("gitea_version")),
         "preview": _public_preview(draft.get("preview")) if draft["step"] == "confirm" else None, "sent": sent,
     }
@@ -1160,8 +1326,8 @@ def sent_view(entry: Dict[str, Any]) -> Dict[str, Any]:
     return {"report_id": entry["id"], "title": entry.get("title") or "", "form_url": entry.get("form_url"),
             "preview_id": made.get("id"), "omitted": made.get("omitted") or [], "at": entry.get("created_at"),
             "found": bool(entry.get("issue")), "issue_url": entry.get("url") if entry.get("issue") else None,
-            "direct": bool(entry.get("direct")),
-            "issue_at": entry.get("issue_at")}
+            "direct": bool(entry.get("direct")), "by": entry.get("by") or None, "shots": _own_shots(entry.get("shots")),
+            "issue_at": entry.get("issue_at"), "since": entry.get("since")}
 
 
 def page_contract() -> Dict[str, Any]:
@@ -1171,11 +1337,11 @@ def page_contract() -> Dict[str, Any]:
     return {"required": list(spec.get("required") or ["title"]),
             "labels": {key: meta.get("label") for key, meta in spec["fields"].items()},
             "level_note": spec.get("level_note") or "", "needs_info_note": spec.get("needs_info_note") or "",
-            "product": spec["plugin"]["name"], "repo": spec["repo"]}
+            "product": spec["plugin"]["name"], "repo": spec["repo"], "max_chars": MAX_FIELD_CHARS}
 
 
 def preview(base: Optional[int], context: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
-    """第 2 步「確認會公開的內容」：照送出的樣子產生一份，記在草稿裡（之後送出的就是這一份），回傳給頁面顯示。
+    """「預覽公開內容」：照送出的樣子產生一份，記在草稿裡（之後送出的就是這一份），回傳給頁面顯示。
 
     必填的沒寫時不產生（``missing``）。不確定的名稱預設也換掉，所以送出的按鈕不用等使用者一項一項處理。"""
     spec = contract()
@@ -1195,13 +1361,13 @@ def preview(base: Optional[int], context: Dict[str, Any], now: Optional[float] =
 
 
 def toggle_name(key: str, preview_id: str, context: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
-    """「不是，改回來」與「換成代稱」：這個字換不換。只收第 2 步列出來、不確定的那幾個；預覽與編號重新產生（§8.3）。"""
+    """「不是，改回來」與「換成代稱」：這個字換不換。只收預覽列出來、不是憑證的那幾個；預覽與編號重新產生（§8.3）。"""
     spec = contract()
     moment = time.time() if now is None else now
     with locked("draft"):
         draft = load_draft()
         made = draft.get("preview") or {}
-        allowed = {row.get("key") for row in made.get("rows") or [] if not row.get("certain")}
+        allowed = {row.get("key") for row in made.get("rows") or [] if not row.get("locked")}
         if draft["step"] != "confirm" or made.get("id") != preview_id or key not in allowed:
             return stale(draft, spec, context, moment)
         restored = set(draft["restored"])
@@ -1214,8 +1380,8 @@ def toggle_name(key: str, preview_id: str, context: Dict[str, Any], now: Optiona
 
 
 def stale(draft: Dict[str, Any], spec: Dict[str, Any], context: Dict[str, Any], moment: float) -> Dict[str, Any]:
-    """編號對不上（別的分頁改過）：照草稿現在的內容重新產生一份、回到第 2 步重新顯示（§8.1）。
-    草稿已經送出了、或必填的不齊（別的分頁正在改第 1 步）時不產生，只回 ``stale``，頁面重讀草稿換過去。
+    """編號對不上（別的分頁改過）：照草稿現在的內容重新產生一份、重新顯示會公開的內容（§8.1）。
+    草稿已經送出了、或必填的不齊（別的分頁正在改內容）時不產生，只回 ``stale``，頁面重讀草稿換過去。
     呼叫的人要拿著 ``draft`` 的鎖。"""
     required = [key for key in page_contract()["required"] if key in USER_FIELDS]
     if draft["step"] != "sent" and all(draft["fields"][key].strip() for key in required):
@@ -1249,18 +1415,26 @@ def report_entry(draft: Dict[str, Any], made: Dict[str, Any], moment: float) -> 
     return {
         "id": str(made["fields"]["report_id"]), "created_at": iso(moment), "where": "review 頁面", "issue": None, "url": None,
         "seen": None, "title": made.get("short_title") or "", "form_url": made.get("url"),
+        "error_at": made.get("error_at"),  # 附了哪一次的錯誤：下一則就不再預設附上同一個
         "preview": {key: made.get(key) for key in ("id", "title", "fields", "omitted")},
+        "shots": _own_shots(draft.get("shots")),  # 還差幾張截圖沒有貼到 GitHub（貼好、或不放了就變成 0）
+        "since": draft.get("since"),  # 是從哪一份草稿來的：別的分頁靠它認出手上的圖是不是這一則的
         "prs": list(draft.get("prs") or []),  # 送出之後也留著：在別的 PR 的頁面回覆時，這一則換過的名稱照樣要換
         # 「回去修改」把這一份放回草稿（只在這台電腦上；查到 GitHub 上有這一則之後就刪掉）
-        "draft": {key: draft.get(key) for key in ("fields", "attach_error", "error_ref", "restored", "prs")},
+        "draft": {key: draft.get(key) for key in ("fields", "attach_error", "error_ref", "file", "shots", "restored", "prs")},
     }
 
 
-def send(preview_id: str, context: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
-    """「到 GitHub 的表單送出」：頁面只傳那一份的編號（§8.1）。編號等於草稿最新的那一份才動作，否則重新顯示第 2 步。
+def with_shots(draft: Dict[str, Any], shots: Any) -> Dict[str, Any]:
+    """按下送出的那個分頁打算貼幾張圖。圖只在那個分頁的記憶體裡，張數以它說的為準：別的分頁存過別的數字也一樣。"""
+    return draft if shots is None else {**draft, "shots": _own_shots(shots)}
+
+
+def send(preview_id: str, context: Dict[str, Any], now: Optional[float] = None, shots: Any = None) -> Dict[str, Any]:
+    """「到 GitHub 的表單送出」：頁面只傳那一份的編號（§8.1）。編號等於草稿最新的那一份才動作，否則重新顯示會公開的內容。
 
     動作的那一刻（§8.4）：預覽過的那一份連同編號存進 ``reports.json`` 的那一則（另外留一份草稿，「回去修改」用），
-    草稿清掉、停在第 3 步。回傳表單的網址與沒放進網址的欄位（放不下時，§8.5）。不替使用者送出。"""
+    草稿清掉、停在送出之後的畫面。回傳表單的網址與沒放進網址的欄位（放不下時，§8.5）。不替使用者送出。"""
     spec = contract()
     moment = time.time() if now is None else now
     with locked("draft"):
@@ -1271,7 +1445,7 @@ def send(preview_id: str, context: Dict[str, Any], now: Optional[float] = None) 
         made = confirmed(draft, preview_id)
         if made is None:
             return stale(draft, spec, context, moment)
-        entry = report_entry(draft, made, moment)
+        entry = report_entry(with_shots(draft, shots), made, moment)
         report_id = entry["id"]
         add_report(entry)
         fresh = empty_draft(draft["version"])
@@ -1282,7 +1456,7 @@ def send(preview_id: str, context: Dict[str, Any], now: Optional[float] = None) 
 
 
 def unsend(report_id: str, base: Optional[int]) -> Dict[str, Any]:
-    """第 3 步的「回去修改」：把送出的那一份放回草稿、回到第 1 步，並移除那一則還沒送出的（§8.4）。
+    """送出之後的「回去修改」：把送出的那一份放回草稿、回到寫內容的那一步，並移除那一則還沒送出的（§8.4）。
 
     已經在 GitHub 上看到那一則時不動（那時回去改也改不到 GitHub 上的那一則）。"""
     with locked("draft"):
@@ -1295,11 +1469,12 @@ def unsend(report_id: str, base: Optional[int]) -> Dict[str, Any]:
             if entry is None:
                 return {"ok": False, "message": "找不到這一則：開了表單三天都沒有送出，已經從清單拿掉。"}
             if entry.get("issue"):
-                return {"ok": False, "message": "這一則已經在 GitHub 上了，要補充請到「我回報過的」。"}
+                return {"ok": False, "message": "這一則已經在 GitHub 上了，要補充請到「我的回報」。"}
             save_reports([r for r in reports if r.get("id") != report_id])
         backup = entry.get("draft") or {}
         back = empty_draft(draft["version"])
-        back["fields"] = {key: str((backup.get("fields") or {}).get(key) or "") for key in USER_FIELDS}
+        back["fields"] = _own_fields(backup.get("fields"))
+        back["file"], back["shots"] = _own_file(backup.get("file")), _own_shots(backup.get("shots"))
         back["attach_error"] = backup.get("attach_error") if backup.get("attach_error") in (True, False) else None
         back["error_ref"] = backup.get("error_ref") if isinstance(backup.get("error_ref"), str) else None
         back["restored"] = [str(item) for item in backup.get("restored") or []]
@@ -1311,7 +1486,8 @@ def unsend(report_id: str, base: Optional[int]) -> Dict[str, Any]:
 def copy_text(preview_id: str, field: str) -> Dict[str, Any]:
     """「複製」：給預覽過的那一份裡某一欄的字（§8.5）。編號要等於草稿最新的那一份、或已經送出的那一則存下來的那一份。
 
-    ``field`` 是約定裡的欄位（``steps``、``error``…）；回覆用 :func:`reply_copy`。"""
+    ``field`` 是約定裡的欄位（``actual``、``error``…），或 ``all``：會公開的全文，每一段前面寫欄位名稱（公司帳號不能在這裡送出，
+    換過代稱的這一份還可以拿去別的地方用）。回覆用 :func:`reply_copy`。"""
     draft = load_draft()
     made = draft.get("preview") if draft["step"] == "confirm" else None
     if not (made and made.get("id") == preview_id):
@@ -1319,7 +1495,11 @@ def copy_text(preview_id: str, field: str) -> Dict[str, Any]:
         made = (entry or {}).get("preview")
     if not made or made.get("id") != preview_id:
         return {"ok": False, "stale": True, "message": STALE_MESSAGE}
-    text = (made.get("fields") or {}).get(field)
+    fields = made.get("fields") or {}
+    if field == "all":
+        parts = [f"{meta.get('label') or key}：\n{fields[key]}" for key, meta in contract()["fields"].items() if fields.get(key)]
+        return {"ok": True, "text": "\n\n".join([str(made.get("title") or ""), *parts])}
+    text = fields.get(field)
     if not isinstance(text, str) or not text:
         return {"ok": False, "message": "沒有這一欄。"}
     return {"ok": True, "text": text}
@@ -1376,9 +1556,9 @@ def reply_toggle(report_id: str, key: str, preview_id: str, context: Dict[str, A
         replies = _load_replies()
         reply = replies.get(report_id) or {}
         made = reply.get("preview") or {}
-        allowed = {row.get("key") for row in made.get("rows") or [] if not row.get("certain")}
+        allowed = {row.get("key") for row in made.get("rows") or [] if row.get("key") and not row.get("locked")}
         if made.get("id") != preview_id or key not in allowed:
-            return {"ok": False, "stale": True, "message": STALE_MESSAGE}
+            return {"ok": False, "stale": True, "message": STALE_MESSAGE, "preview": made or None}
         restored = set(reply.get("restored") or [])
         restored.symmetric_difference_update({key})
         made = _make_reply(report_id, str(reply.get("text") or ""), sorted(restored), draft, context)
@@ -1404,12 +1584,12 @@ def reply_copy(report_id: str, preview_id: str) -> Dict[str, Any]:
     """「複製回覆，到 GitHub 上貼上」：給預覽過的那一份回覆，以及那一則在 GitHub 上的網址。編號對不上不給。"""
     made = (_load_replies().get(report_id) or {}).get("preview") or {}
     if not preview_id or made.get("id") != preview_id:
-        return {"ok": False, "stale": True, "message": STALE_MESSAGE}
+        return {"ok": False, "stale": True, "message": STALE_MESSAGE, "preview": made or None}
     entry = next((r for r in load_reports() if r.get("id") == report_id), None)
     return {"ok": True, "text": made.get("body") or "", "url": (entry or {}).get("url")}
 
 
-# --------------------------------------------------------------------------- 我回報過的
+# --------------------------------------------------------------------------- 我的回報
 
 
 def status_of(item: Optional[Dict[str, Any]], spec: Dict[str, Any], installed: Optional[str]) -> Dict[str, Any]:
@@ -1483,6 +1663,7 @@ def _fetch(spec: Dict[str, Any], opener: Callable[..., Any]) -> Dict[str, Any]:
             "title": title[len(prefix):].strip() if prefix and title.startswith(prefix) else title.strip(),
             "created_at": issue.get("created_at"), "closed_at": issue.get("closed_at"), "updated_at": issue.get("updated_at"),
             "by": str((issue.get("user") or {}).get("login") or "") if isinstance(issue.get("user"), dict) else "",
+            "images": count_images(issue.get("body")),
         }
     return items
 
@@ -1535,17 +1716,27 @@ def _since(report: Dict[str, Any], status: Dict[str, Any]) -> Optional[str]:
     return middle.get(key) or (report.get("issue_at") if key == "received" else None)
 
 
+def shots_left(report: Dict[str, Any], status: Dict[str, Any]) -> int:
+    """這一則還差幾張截圖沒貼：GitHub 上有那一則、而且還沒結束的才算。"""
+    if not report.get("issue") or status.get("key") in ("fixed", "closed", "not_found"):
+        return 0
+    return _own_shots(report.get("shots"))
+
+
 def _counts(rows: Iterable[Tuple[Dict[str, Any], Dict[str, Any]]]) -> Dict[str, Any]:
-    """入口要的兩個數：要你補充資訊、而且還沒在頁面上回覆的幾則；有結果了、還沒看過的幾則（修好、不會修各幾則）。"""
-    needs = 0
+    """入口的標記要的數：等他回覆、而且還沒在頁面上回覆的幾則（``needs``）；文字送出了、截圖還沒貼的幾則（``shots``）；
+    有結果了、還沒看過的幾則（修好、不會修各幾則）。同一則又要回覆又差圖時只算一次，不然數字會比清單上的多。"""
+    needs = shots = 0
     results = {"fixed": 0, "closed": 0}
     replies = _load_replies()
     for report, status in rows:
-        if status.get("key") == "needs_info":
-            needs += int(answered_at(report, replies) is None)
+        if status.get("key") == "needs_info" and answered_at(report, replies) is None:
+            needs += 1
+        elif shots_left(report, status):
+            shots += 1
         elif status.get("key") in results and report.get("seen") != _seen_key(status):
             results[status["key"]] += 1
-    return {"needs": needs, "results": results}
+    return {"needs": needs, "shots": shots, "results": results}
 
 
 def answered_at(report: Dict[str, Any], replies: Dict[str, Dict[str, Any]]) -> Optional[str]:
@@ -1556,16 +1747,24 @@ def answered_at(report: Dict[str, Any], replies: Dict[str, Dict[str, Any]]) -> O
     return posted
 
 
-def _asked_again(item: Dict[str, Any], posted: Optional[str]) -> Optional[str]:
-    """查不到標籤紀錄時（沒登入）怎麼知道又問了一次：回覆過了兩分鐘以上，那一則還有新的動靜。"""
+def _asked_again(item: Dict[str, Any], posted: Optional[str], image_at: Optional[str] = None) -> Optional[str]:
+    """查不到標籤紀錄時（沒登入）怎麼知道又問了一次：回覆過了兩分鐘以上，那一則還有新的動靜。
+
+    他自己貼截圖也是動靜（``image_at``），不能當成又被問了一次。"""
     updated = item.get("updated_at")
     if not posted or not isinstance(updated, str):
         return None
+
+    def gap(since: str) -> float:
+        return (datetime.fromisoformat(updated.replace("Z", "+00:00"))
+                - datetime.fromisoformat(since.replace("Z", "+00:00"))).total_seconds()
+
     try:
-        gap = datetime.fromisoformat(updated.replace("Z", "+00:00")) - datetime.fromisoformat(posted.replace("Z", "+00:00"))
+        if isinstance(image_at, str) and abs(gap(image_at)) <= 120:
+            return None
+        return updated if gap(posted) > 120 else None
     except (TypeError, ValueError):
         return None
-    return updated if gap.total_seconds() > 120 else None
 
 
 def step_times(events: Iterable[Any], spec: Dict[str, Any]) -> Dict[str, str]:
@@ -1607,10 +1806,16 @@ def _exact_steps(reports: List[Dict[str, Any]], items: Dict[str, Dict[str, Any]]
     return found
 
 
+def _own_words(report: Dict[str, Any]) -> str:
+    """時間線上「你」寫的那一段：送出的內文（換過代稱的那一份）。舊版分三欄的併起來。"""
+    text = _own_fields((report.get("preview") or {}).get("fields"))["actual"]
+    return text if len(text) <= 1500 else text[:1500] + "…"
+
+
 def report_statuses(*, force: bool = False, now: Optional[float] = None, who: Optional[str] = None,
                     opener: Callable[..., Any] = urllib.request.urlopen,
                     events: Optional[Callable[[int], Iterable[Any]]] = None) -> Dict[str, Any]:
-    """「我回報過的」：每一則的進度。最多發一個請求，結果快取 :data:`STATUS_TTL_SECONDS` 秒。
+    """「我的回報」：每一則的進度。最多發一個請求，結果快取 :data:`STATUS_TTL_SECONDS` 秒。
 
     ``force``（「重新查」「我送出了，查一次」、分頁重新看得見時）略過快取，但離上次查不到 :data:`MIN_REFRESH_SECONDS` 秒時
     照樣用快取並回 ``too_soon``。查不到時（被限流、沒網路）照樣列出每一則（沿用上次查到的），``error`` 寫原因、
@@ -1694,9 +1899,11 @@ def report_statuses(*, force: bool = False, now: Optional[float] = None, who: Op
                 change["steps"] = {**steps, **times}
                 change["exact_for"] = _exact_mark(item, spec)
             else:
-                asked = _asked_again(item, answered_at(report, replies)) if events is None else None
+                asked = _asked_again(item, answered_at(report, replies), report.get("image_at")) if events is None else None
             if asked and asked != report.get("asked_at"):
                 change["asked_at"] = asked
+            if _own_shots(report.get("shots")) and int(item.get("images") or 0) >= _own_shots(report.get("shots")):
+                change["shots"] = 0  # 在 GitHub 的表單上、或編輯那一則時已經放了圖
             if report.get("draft") is not None:
                 change["draft"] = None  # 已經在 GitHub 上了：留給「回去修改」的那一份不用了
             report.update(change)
@@ -1714,7 +1921,7 @@ def report_statuses(*, force: bool = False, now: Optional[float] = None, who: Op
             "stale": stale, "as_of": report.get("last_at") if stale else checked_iso,
             # 從頁面回覆過、還在等下一步的：回覆送出的時間。是誰開的：登入別的帳號時不能替他回
             "replied_at": answered_at(report, replies) if status["key"] == "needs_info" else None,
-            "by": report.get("by") or None,
+            "by": report.get("by") or None, "shots": shots_left(report, status), "text": _own_words(report),
             "unseen": status["key"] in ("fixed", "closed") and report.get("seen") != _seen_key(status),
         })
     result["counts"] = _counts(pairs)
@@ -1738,7 +1945,7 @@ def report_statuses(*, force: bool = False, now: Optional[float] = None, who: Op
 
 
 def mark_seen(statuses: List[Dict[str, Any]]) -> None:
-    """使用者打開了「我回報過的」：記下每一則現在的進度。有結果的（修好、不會修）之後就不再出現在入口上。"""
+    """使用者打開了「我的回報」：記下每一則現在的進度。有結果的（修好、不會修）之後就不再出現在入口上。"""
     by_id = {row["id"]: row for row in statuses if isinstance(row, dict) and row.get("id")}
     with locked("reports"):
         reports = load_reports()
@@ -1758,7 +1965,7 @@ def page_state() -> Dict[str, Any]:
     """頁面一打開就要的值（不發請求，只看快取與上次查到的）：有沒有回報、要不要查、入口的第二行要寫什麼。
 
     ``needs``：要你補充資訊的幾則（在頁面上回覆了就消失；到 GitHub 上回覆的，進度變了才消失）；``results``：有結果了、還沒看過的幾則
-    （打開「我回報過的」看過一次就消失）。約定檔讀不到時 ``available`` 是 False，頁面不放入口。"""
+    （打開「我的回報」看過一次就消失）。約定檔讀不到時 ``available`` 是 False，頁面不放入口。"""
     try:
         spec = contract()
         reports = _prune(load_reports(), time.time())
@@ -1766,7 +1973,7 @@ def page_state() -> Dict[str, Any]:
         items = (cache or {}).get("items") or {}
         installed = plugin_version()
         pairs = [(report, _current(report, items, spec, installed)[0]) for report in reports]
-        return {"available": True, "repo": spec["repo"], "count": len(reports),
+        return {"available": True, "repo": spec["repo"], "count": len(reports), "version": installed,
                 "lookup": bool(reports) and _needs_lookup(reports, spec), **_counts(pairs)}
     except Exception:  # noqa: BLE001 - 約定檔讀不到時頁面只是沒有這個功能
         return {"available": False}

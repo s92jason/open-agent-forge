@@ -176,7 +176,7 @@ _VALUE = r"[A-Za-z0-9._~+/=\-]"
 # (種類, 規則)：第 1 組是保留的前綴，第 2 組是要換掉的值，第 3 組（有的話）是保留的後綴。
 # 每條規則都以固定字樣起頭、量詞都有上限，長行也是線性時間（需求來源：獨立複查第 H 則，8KB 的一行曾花 12 秒）。
 _VALUE_PATTERNS: List[Tuple[str, "re.Pattern[str]"]] = [
-    ("網址裡的密碼", re.compile(r"(\b[a-z][a-z0-9+.\-]{0,30}://[^\s/:@\"'`]{1,200}:)([^\s/@\"'`]{3,200})(@)")),
+    ("網址裡的密碼", re.compile(r"(\b[a-z][a-z0-9+.\-]{0,30}://[^\s/:@\"'`]{1,200}:)([^\s/@\"'`]{3,200}|(?!\d{1,5}/)[^\s@\"'`]{3,200})(@)")),
     ("Slack webhook", re.compile(r"(https://hooks\.slack\.com/services/)([A-Za-z0-9/_\-]{8,200})")),
     # Authorization: Bearer …、{"Authorization": "Bearer …"}、.addHeader("Authorization", "Bearer …")、headers["Authorization"] = "token …"
     ("Authorization 標頭", re.compile(

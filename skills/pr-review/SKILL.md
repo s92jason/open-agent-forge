@@ -24,7 +24,7 @@ metadata:
   「這個專案的 PR 都要預跑」「預跑最多 20 個」，或參數是 `prerun` → 見「排程預跑（prerun 模式）」
 - 「review second 的 PR 128」「另一台 Gitea 的 128」→ 專案有不只一個來源，見「專案有不只一個來源」
 - 「清理 pr-review 的暫存」「暫存佔多少」「暫存保留改成 7 天」「這個專案不要建立完整檔案」→ 見「暫存與自動清理」
-- 「pr-review 壞掉了，我要回報」「回報 pr-review 的 bug」「我回報的問題修好了沒」→ 見「回報 pr-review 的 bug」
+- 「pr-review 壞掉了，我要回報」「回報 bug」「我回報的問題修好了沒」→ 見「回報 pr-review 的 bug」
 
 ## Non-trigger cues
 - 要 review 的是**自己手上的分支**（還沒開 PR）→ 用 `branch-diff-code-review`
@@ -375,10 +375,10 @@ python3 "$SKILL_DIR/scripts/pr_review.py" schedule --runner codex --model defaul
 | `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/<project-key>/merge.json` | 這個來源上次選的合併方式（下一次預設選它） | 可以，下一次改用 repo 設定的預設方式 |
 | `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/projects.json` | 用過 pr-review 的專案資料夾，以及排程預先分析時各自要不要包含、範圍有沒有另外設定、要不要建立完整檔案 | 可以；清單會從下一次 review 重新累積，但關掉的設定、專案自己的範圍與「不建立完整檔案」會不見 |
 | `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/ai.json` | 問 AI 連接了哪幾家（網址、模型、內容上限，不含 token），以及每個專案選了哪一家；見「問 AI 的設定」 | 可以，要重新連接、重新選；鑰匙圈裡的 token 不會跟著刪 |
-| `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/preferences.json` | review 頁面的主題、看過的提示、「設定」裡送出 review 的三個選項、排程預先分析的整體設定（範圍、新專案的預設、其他人的草稿、一次總共最多幾個）、設定頁的排程（開關、星期、時間、工具、模型、Effort）、暫存自動清理的規則，以及「回報 pr-review 的 bug」側欄把內容往左推的門檻（`report_panel.min_content_width`，推開之後 PR 的內容至少要這麼寬，預設 640）與一天最多從頁面直接送出幾則（`report_panel.daily_limit`，預設 5，1～50） | 可以，會回到預設值；排程會停在系統排程裡記的時間，到點時看到設定關著就不跑 |
+| `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/preferences.json` | review 頁面的主題、看過的提示、「設定」裡送出 review 的三個選項、排程預先分析的整體設定（範圍、新專案的預設、其他人的草稿、一次總共最多幾個）、設定頁的排程（開關、星期、時間、工具、模型、Effort）、暫存自動清理的規則，以及「回報 bug」側欄把內容往左推的門檻（`report_panel.min_content_width`，推開之後 PR 的內容至少要這麼寬，預設 640）與一天最多從頁面直接送出幾則（`report_panel.daily_limit`，預設 5，1～50） | 可以，會回到預設值；排程會停在系統排程裡記的時間，到點時看到設定關著就不跑 |
 | `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/schedule/` | 設定頁的排程每次執行的紀錄（`history.json`，最近 20 筆）、每次的完整輸出（`runs/`）、正在跑的那一次（`running.json`） | 可以，最近幾次的紀錄會不見 |
-| `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/feedback/reports.json` | 這台電腦送過的回報：回報編號（「我回報過的」靠它認出自己的 issue）、送出時預覽過的那一份（重新打開表單、複製用）、查到過的進度與每一步第一次查到的時間；還沒在 GitHub 上看到的那幾則另外留著送出前的草稿（「回去修改」用，查到之後刪掉） | **不要刪**，刪了「我回報過的」就認不出以前的回報 |
-| `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/feedback/draft.json` | 寫到一半的回報（所有 PR 的頁面共用一份，帶版本號）、第 2 步預覽過的那一份、在哪幾個 PR 編輯過 | 可以，寫到一半的內容會不見 |
+| `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/feedback/reports.json` | 這台電腦送過的回報：回報編號（「我的回報」靠它認出自己的 issue）、送出時預覽過的那一份（重新打開表單、複製用）、查到過的進度與每一步第一次查到的時間；還沒在 GitHub 上看到的那幾則另外留著送出前的草稿（「回去修改」用，查到之後刪掉） | **不要刪**，刪了「我的回報」就認不出以前的回報 |
+| `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/feedback/draft.json` | 寫到一半的回報（所有 PR 的頁面共用一份，帶版本號）、預覽過的那一份、附上的文字檔（截圖不存）、在哪幾個 PR 編輯過 | 可以，寫到一半的內容會不見 |
 | `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/feedback/replies.json` | 要補充資訊時寫的回覆與預覽過的那一份（和草稿分開存：存回覆不會讓寫回報的分頁以為別的分頁改過） | 可以，寫到一半的回覆會不見 |
 | `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/feedback/issues.json`、`last-error.json`、`outbox.json`、`sends.json` | 上次向 GitHub 查到的進度（快取 5 分鐘）、最近 5 個錯誤（各有編號，「回報這個錯誤」帶的是那一筆；已遮憑證）、還不確定有沒有送到的那幾則（不會自己過期）、最近送出的時間（算每天的上限） | 可以，下一次重查；`outbox.json` 有內容時不要刪，可能送出第二則 |
 | `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/feedback/github-login.json`、`github-login-pending.json` | 登入 GitHub 的憑證（只有自己讀得到）、登入到一半的驗證碼。**不要讀出來、不要印出來** | 可以，等於登出；要收回授權另外到 GitHub 的授權清單按 Revoke |
@@ -461,21 +461,21 @@ token 以 Gitea 的網址為 key 存放，只會送到來源（scheme、主機�
 ## 回報 pr-review 的 bug
 回報的是 **pr-review 自己的問題**（不是 PR 的內容），送到公開的 GitHub repo；小問題由維護者放行後自動修正。
 
-- **優先請使用者用頁面左邊最下面的「回報 pr-review 的 bug」**（視窗窄時在頁面最底下那段說明的最後一行）：
-  在右邊的側欄寫內容 → 確認會公開的內容（名稱已經換成代稱，不確定的可以改回來）→ 登入 GitHub 一次就在頁面上送出，不登入就到 GitHub 的表單送出
+- **優先請使用者按頁面左邊最下面的蟲圖示「回報 bug」**（視窗窄時在頁面最底下）：
+  寫標題與發生了什麼事，可以加截圖或 log 檔 → 預覽公開內容（名稱已經換成代稱，可以改回來）→ 登入 GitHub 一次就在頁面上送出，不登入就到 GitHub 的表單送出
   （約定檔的 `github_app.client_id` 是空的時候只有表單，不用提登入）。**登入由使用者自己做**：你不替他登入、不輸入驗證碼，也不要讀登入資料的檔。
-  頁面上的操作出了沒預期到的錯時，錯誤訊息下面有「回報這個錯誤」，會帶上那一次的錯誤。
+  公司管理的 GitHub 帳號（名稱結尾是底線加代碼）不能在公開的 repo 開 issue，要用個人帳號；截圖由他自己貼到 GitHub，頁面會帶著做。頁面上的操作出了沒預期到的錯時，錯誤訊息下面有「回報這個錯誤」，會帶上那一次的錯誤。
 - **頁面打不開時**才用命令列（只寫這台電腦上的回報編號，不連網、不送出任何東西）：
   ```bash
   python3 "$SKILL_DIR/scripts/pr_review.py" report
   ```
-  把 `url` 給使用者，說：「打開這個連結會在 GitHub 開一張填好的表單，補上做了什麼與實際的結果，看過再送出。」並照輸出的 `note` 多說一句：「表單上自己打的字是公開的，不會換成代稱。」不要貼截圖或公司內部的名稱。
+  把 `url` 給使用者，說：「打開這個連結會在 GitHub 開一張填好的表單，補上標題與發生了什麼事，看過再送出。」並照輸出的 `note` 多說一句：「表單上自己打的字是公開的，不會換成代稱。」不要貼截圖或公司內部的名稱。
 - **任何指令的輸出有 `report_url`**（review 服務起不來、或 pr-review 的程式本身出錯，`cause` 是 `crash`）：照 `error` 說明之外，
   多一句「這看起來是 pr-review 的問題，可以打開這個連結回報」並附上連結，連同 `report_note` 那一句。一般的失敗（例如要 `--base`、讀不到 PR）沒有這個欄位，不用提回報。
 - 命令列的連結會帶上：pr-review 的版本、作業系統與 Python 的版本、最近一次的錯誤訊息、回報編號。錯誤訊息裡的網址（整條）、主機、owner／repo、
   家目錄、網路資料夾、email、IP 換成代稱，看起來像內部名稱的（公開網站的網址、最近 review 過的 PR 的分支、檔名、標題的詞、人名）也換掉，憑證已經遮掉。
   **遮不到**的（工單編號、駝峰式的名稱、內部用語…，見 `references/review-page.md`）請他送出前在表單上看過。**你不替他送出，也不要用瀏覽器或 API 去開 issue**。
-- 使用者問「我回報的問題修好了沒」：請他打開「回報 pr-review 的 bug」看「我回報過的」（每一則的進度、要不要更新、要不要補充資訊）；要補充資訊時也在那裡寫回覆，確認過公開的內容之後送出（登入的人直接送出，沒登入的複製到 GitHub 上貼上）。不要自己去查 GitHub。
+- 使用者問「我回報的問題修好了沒」：請他打開「回報 bug」看「我的回報」（每一則的進度、要不要更新、要不要補充資訊）；要補充資訊時也在那裡寫回覆，預覽過公開的內容之後送出（登入的人直接送出，沒登入的複製到 GitHub 上貼上）。不要自己去查 GitHub。
 - 回報送到哪個 repo、這個 skill 的標籤（`skill:pr-review`）、表單欄位、必填的欄位、等級的說明寫在 `references/feedback.json`
   （和公開庫的表單、自動修的設定由 repo 的測試檢查一致）。
 

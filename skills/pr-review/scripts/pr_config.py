@@ -163,7 +163,7 @@ def _load_preferences() -> Dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
-# 「回報 pr-review 的 bug」側欄：推開之後 PR 的內容至少要這麼寬（px）才把內容往左推，不到就蓋在內容右邊。
+# 「回報 bug」側欄：推開之後 PR 的內容至少要這麼寬（px）才把內容往左推，不到就蓋在內容右邊。
 # 頁面自己在 901px 寬時內容是 649px，所以 640 是它本來就接受的寬度（規格 §3.2）。因人而異，可以在 preferences.json 改
 DEFAULT_REPORT_MIN_CONTENT = 640
 REPORT_MIN_CONTENT_RANGE = (400, 2000)

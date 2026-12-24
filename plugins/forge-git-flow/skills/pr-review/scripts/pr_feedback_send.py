@@ -3,22 +3,20 @@
 
 需求來源：規格 §5.4、§8.12。設計上的幾條界線：
 
-- **送的一定是第 2 步顯示過的那一份**：頁面只傳預覽的編號，內容從草稿（回覆是 ``replies.json``）裡存下來的那一份拿；
-  編號不等於最新的那一份就不送，重新顯示第 2 步。這裡不接受任何頁面傳來的文字。
+- **送的一定是預覽時顯示過的那一份**：頁面只傳預覽的編號，內容從草稿（回覆是 ``replies.json``）裡存下來的那一份拿；
+  編號不等於最新的那一份就不送，重新顯示會公開的內容。這裡不接受任何頁面傳來的文字。
 - **不會多開一則**：整段拿著 ``send`` 的鎖（跨行程），連按兩次或另一個分頁也按時，後面的等前面的做完、回第一次的結果。
   發請求之前先在 ``outbox.json`` 記下「正在送」；記錄還在（逾時、服務中途關掉）的，下一次先用回報編號到 GitHub 查有沒有，再決定。
 - **等 GitHub 的時候不拿草稿的鎖**：別的分頁照樣能存字。送完重讀草稿，這段時間被改過的那一份留著，只是換一個新的回報編號。
-- **一天的上限**（``preferences.json`` 的 ``report_panel.daily_limit``）看 ``sends.json``：從「我回報過的」拿掉一則不會讓次數變少。
+- **一天的上限**（``preferences.json`` 的 ``report_panel.daily_limit``）看 ``sends.json``：從「我的回報」拿掉一則不會讓次數變少。
 - 失敗的說明都在 :data:`PROBLEMS`，只寫發生什麼事、內容還在不在；GitHub 回的內容不往外帶。
 """
 from __future__ import annotations
 
-import http.client
 import json
 import re
 import time
 import urllib.parse
-import urllib.request
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -38,11 +36,11 @@ MAX_SENDS = 200
 # 失敗的說明：（送出回報、送出回覆）。``{time}`` 是可以再送的時間
 _TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 PROBLEMS = {
-    "offline": ("沒有送出去：連不到 GitHub。你寫的內容還在。", "回覆沒有送出去：連不到 GitHub。內容還在。"),
-    "refused": ("GitHub 沒有收下這一則。你寫的內容還在。", "回覆沒有送出去：GitHub 沒有收下。內容還在。"),
-    "forbidden": ("GitHub 不讓這個帳號在這裡送出。你寫的內容還在。", "GitHub 不讓這個帳號在這裡回覆。內容還在。"),
-    "limited": ("GitHub 說送得太快了，{time} 之後才能再送。你寫的內容還在。", "GitHub 說送得太快了，{time} 之後才能再送。回覆的內容還在。"),
-    "expired": ("GitHub 的登入過期了，要再登入一次。你寫的內容還在。", "GitHub 的登入過期了，要再登入一次。回覆的內容還在。"),
+    "offline": ("沒有送出，連不上 GitHub。\n你寫的內容還在。", "回覆沒有送出，連不上 GitHub。\n內容還在。"),
+    "refused": ("沒有送出，GitHub 沒有收下這一則。\n你寫的內容還在。", "回覆沒有送出，GitHub 沒有收下。\n內容還在。"),
+    "forbidden": ("GitHub 不讓這個帳號在這裡送出，請換一個帳號。\n你寫的內容還在。", "GitHub 不讓這個帳號在這裡回覆，請換一個帳號。\n內容還在。"),
+    "limited": ("GitHub 說送得太快了，{time} 之後才能再送。\n你寫的內容還在。", "GitHub 說送得太快了，{time} 之後才能再送。\n回覆的內容還在。"),
+    "expired": ("GitHub 的登入過期了，要再登入一次。\n你寫的內容還在。", "GitHub 的登入過期了，要再登入一次。\n回覆的內容還在。"),
     "unsure": ("不確定有沒有送出去，正在確認。", "不確定回覆有沒有送出去，正在確認。"),
     "account": ("登入的帳號剛剛換了。還沒有送出，請再確認一次。", "登入的帳號剛剛換了。回覆還沒有送出，請再確認一次。"),
 }
@@ -93,13 +91,12 @@ def _read(path: str, now: float) -> Any:
         except login.GitHubError as error:
             if error.kind != "expired":
                 raise
-    request = urllib.request.Request(feedback.GITHUB_API + path, headers={
-        "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "forge-pr-review"})
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except (OSError, ValueError, http.client.HTTPException) as error:
-        raise login.GitHubError("offline") from error
+        return login.call(feedback.GITHUB_API + path, now=now)
+    except login.GitHubError as error:
+        if error.kind == "limited":  # 說得出要等到幾點：當成連不上的話會一直再查
+            raise
+        raise login.GitHubError("offline") from None
 
 
 # --------------------------------------------------------------------------- 送出的紀錄
@@ -185,7 +182,7 @@ def _look_again(find: Callable[[], Optional[Dict[str, Any]]]) -> Optional[Dict[s
 
 
 def _finish(entry: Dict[str, Any], issue: Dict[str, Any], now: float, who: Optional[str]) -> Dict[str, Any]:
-    """GitHub 上有這一則了：記進「我回報過的」、記一次送出、拿掉「正在送」，草稿停在第 3 步。"""
+    """GitHub 上有這一則了：記進「我的回報」、記一次送出、拿掉「正在送」，草稿停在送出之後的畫面。"""
     report_id, preview_id, written = entry["id"], entry["preview"]["id"], entry.get("draft")
     entry = {key: value for key, value in entry.items() if key not in ("draft", "form_url")}
     entry.update(issue=issue["number"], url=issue.get("html_url"), issue_at=issue.get("created_at"), direct=True, by=who,
@@ -199,12 +196,12 @@ def _finish(entry: Dict[str, Any], issue: Dict[str, Any], now: float, who: Optio
 
 
 def _settle_draft(report_id: str, preview_id: str, written: Optional[Dict[str, Any]]) -> Tuple[int, bool]:
-    """送出之後的草稿：還是剛才那一份就清掉、停在第 3 步；這段時間在別的分頁改過的留著（回傳 True），但不能再用同一個回報編號。"""
+    """送出之後的草稿：還是剛才那一份就清掉、停在送出之後的畫面；這段時間在別的分頁改過的留著（回傳 True），但不能再用同一個回報編號。"""
     with feedback.locked("draft"):
         draft = feedback.load_draft()
         # 別的分頁只是按了「回去修改」、一個字都沒改：和送出的那一份一樣，也清掉，不然會再送一則一樣的
         same = bool(written) and draft.get("report_id") == report_id and all(
-            draft.get(key) == written.get(key) for key in ("fields", "attach_error", "error_ref", "restored"))
+            draft.get(key) == written.get(key) for key in ("fields", "attach_error", "error_ref", "file", "restored"))
         if same or feedback.confirmed(draft, preview_id):
             fresh = feedback.empty_draft(draft["version"])
             fresh.update(step="sent", sent=report_id)
@@ -224,14 +221,14 @@ def _sent_before(entry: Dict[str, Any], before: Dict[str, Any], context: Dict[st
     if before.get("preview") in (None, entry["preview"]["id"]):  # 沒有記錄（None）時，同一個回報編號就是這一則
         return _finish(entry, found, now, who)
     # 送出去的是改之前的那一份：記下那一則，現在這一份換新的編號
-    old = {key: value for key, value in entry.items() if key != "draft"}
+    old = {**{key: value for key, value in entry.items() if key != "draft"}, "shots": 0}  # 截圖跟著現在這一份
     _finish({**old, "preview": before.get("made") or entry["preview"], "title": before.get("title") or entry["title"]}, found, now, who)
     with feedback.locked("draft"):
         fresh = feedback.stale(feedback.load_draft(), feedback.contract(), context, now)
     return {**fresh, "problem": "sent_before", "message": SENT_BEFORE}
 
 
-def send_by_form(preview_id: str, context: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
+def send_by_form(preview_id: str, context: Dict[str, Any], now: Optional[float] = None, shots: Any = None) -> Dict[str, Any]:
     """「到 GitHub 的表單送出」。同一則正在直接送出時先等它做完；上一次不確定有沒有送出去的先查過，
     查不到結果就不開表單：表單上再送一次就是第二則。"""
     moment = time.time() if now is None else now
@@ -239,7 +236,7 @@ def send_by_form(preview_id: str, context: Dict[str, Any], now: Optional[float] 
         with feedback.locked("draft"):
             draft = feedback.load_draft()
             made = feedback.confirmed(draft, preview_id)
-            entry = feedback.report_entry(draft, made, moment) if made else None
+            entry = feedback.report_entry(feedback.with_shots(draft, shots), made, moment) if made else None
         before = _outbox().get(entry["id"]) if entry else None
         if entry and before:
             try:
@@ -251,12 +248,13 @@ def send_by_form(preview_id: str, context: Dict[str, Any], now: Optional[float] 
             missing = _missing(before, moment)
             if missing["problem"] == "unsure":
                 return missing
-        return feedback.send(preview_id, context, now)
+        return feedback.send(preview_id, context, now, shots)
 
 
 def send(preview_id: str, context: Dict[str, Any], *, only_check: bool = False, shown_as: Optional[str] = None,
-         now: Optional[float] = None) -> Dict[str, Any]:
-    """「公開送出」。``only_check``：上一次沒等到回應，只查有沒有送出去，不送。``shown_as``：頁面上寫的是用哪個帳號送。"""
+         now: Optional[float] = None, shots: Any = None) -> Dict[str, Any]:
+    """「公開送出」。``only_check``：上一次沒等到回應，只查有沒有送出去，不送。``shown_as``：頁面上寫的是用哪個帳號送。
+    ``shots``：按下去的那個分頁有幾張截圖要貼。"""
     spec = feedback.contract()
     moment = time.time() if now is None else now
     with feedback.locked("send"):
@@ -268,7 +266,7 @@ def send(preview_id: str, context: Dict[str, Any], *, only_check: bool = False, 
             made = feedback.confirmed(draft, preview_id)
             if made is None:
                 return feedback.stale(draft, spec, context, moment)
-            entry = feedback.report_entry(draft, made, moment)
+            entry = feedback.report_entry(feedback.with_shots(draft, shots), made, moment)
         report_id = entry["id"]
         who = login.logged_in()
         try:
@@ -349,7 +347,7 @@ def reply(report_id: str, preview_id: str, *, only_check: bool = False, shown_as
             return {"ok": True, "again": True, "replied_at": answered}  # 連按兩次。又再問一次時，一樣的話可以再送
         made = saved.get("preview") or {}
         if not preview_id or made.get("id") != preview_id or not made.get("body"):
-            return {"ok": False, "stale": True, "message": feedback.STALE_MESSAGE}
+            return {"ok": False, "stale": True, "message": feedback.STALE_MESSAGE, "preview": saved.get("preview")}
         number, who = entry.get("issue"), login.logged_in()
         if not isinstance(number, int):
             return {"ok": False, "problem": "not_found", "message": "還沒在 GitHub 上看到這一則，等一下再回覆。內容還在。"}
@@ -418,3 +416,71 @@ def reply(report_id: str, preview_id: str, *, only_check: bool = False, shown_as
                 done.update(text="", preview=None, restored=[])  # 這段時間在別的分頁改過的字不清掉
             feedback.change_reply(report_id, **done)
         return {"ok": True, "replied_at": posted_at}
+
+
+# --------------------------------------------------------------------------- 截圖貼好了沒
+
+# 還差截圖的畫面多久查一次（秒）：登入的、沒登入的（每個對外 IP 每小時只有 60 次，
+# 整個辦公室共用，所以三分鐘才查一次；回到這個分頁時會馬上查）。離上一次太近的不查，直接回還要等多久
+SHOT_WAIT = (10, 180)
+SHOT_GAP = (4, 20)
+_shot_checks: Dict[str, float] = {}
+
+
+def _count_pasted(repo: str, number: int, after: str, by: Optional[str], now: float) -> Tuple[int, Optional[str]]:
+    """``by`` 在那一則底下貼了幾張圖、最後一張是什麼時候。不知道是誰開的（查不到）時，機器人以外的都算。"""
+    total, last = 0, None
+    for page in range(1, COMMENT_PAGES + 1):
+        found = _read(f"/repos/{repo}/issues/{number}/comments?per_page=100&page={page}" + (f"&since={after}" if after else ""), now)
+        found = found if isinstance(found, list) else []
+        for item in found:
+            user = item.get("user") if isinstance(item, dict) and isinstance(item.get("user"), dict) else {}
+            mine = str(user.get("login") or "").lower() == by.lower() if by else user.get("type") != "Bot"
+            images = feedback.count_images(item.get("body")) if mine else 0
+            if images:
+                total += images
+                last = max(str(last or ""), str(item.get("updated_at") or item.get("created_at") or "")) or None
+        if len(found) < 100:
+            break
+    return total, last
+
+
+def check_shots(report_id: str, now: Optional[float] = None) -> Dict[str, Any]:
+    """「還差截圖」的畫面問：貼好了沒。貼的圖夠了就記下來（``done``），不夠就回還差幾張（``left``）與多久後再問（``wait``，秒）。
+
+    圖由使用者自己貼到 GitHub（GitHub 沒有給 App 上傳圖片的方法），所以只能看那一則的留言裡有沒有出現圖。"""
+    moment = time.time() if now is None else now
+    entry = next((r for r in feedback.load_reports() if r.get("id") == report_id), None)
+    if entry is None:
+        return {"ok": False, "message": "這台電腦上沒有這一則的紀錄了。", "wait": 300}
+    want = entry.get("shots") if isinstance(entry.get("shots"), int) else 0
+    if not want:
+        return {"ok": True, "done": True, "left": 0}
+    if not isinstance(entry.get("issue"), int):
+        return {"ok": False, "message": "還沒在 GitHub 上看到這一則，等一下再貼。", "wait": 60}
+    signed = int(not login.logged_in())
+    wait, gap = SHOT_WAIT[signed], SHOT_GAP[signed]
+    waited = moment - _shot_checks.get(report_id, float("-inf"))
+    if 0 <= waited < gap:
+        return {"ok": True, "done": False, "left": want, "wait": max(1, int(gap - waited) + 1)}
+    _shot_checks[report_id] = moment
+    after = str(entry.get("issue_at") or "")
+    try:
+        total, last = _count_pasted(str(feedback.contract()["repo"]), entry["issue"], after if _TIME_RE.match(after) else "",
+                                    entry.get("by") or None, moment)
+    except login.GitHubError as error:
+        if error.kind == "limited" and error.retry_at:
+            clock = datetime.fromtimestamp(error.retry_at).strftime("%H:%M")
+            return {"ok": False, "message": f"GitHub 要等到 {clock} 才能再查，到時候會自己再查。", "wait": max(30, int(error.retry_at - moment) + 1)}
+        return {"ok": False, "message": "查不到貼好了沒，連不上 GitHub。等一下會再查。", "wait": 30}
+    if total < want:
+        return {"ok": True, "done": False, "left": want - total, "wait": wait}
+    feedback.change_report(report_id, shots=0, image_at=last or feedback.iso(moment))
+    return {"ok": True, "done": True, "left": 0}
+
+
+def drop_shots(report_id: str) -> Dict[str, Any]:
+    """「不放截圖了」：這一則不再提醒。圖本來就只在頁面的記憶體裡，這裡沒有東西要刪。"""
+    if not feedback.change_report(report_id, shots=0):
+        return {"ok": False, "message": "這台電腦上沒有這一則的紀錄了。"}
+    return {"ok": True}
