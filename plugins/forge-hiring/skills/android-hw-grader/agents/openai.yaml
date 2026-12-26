@@ -1,4 +1,4 @@
 interface:
   display_name: "Android Homework Grader"
-  short_description: "Grade Android interview assignments against saved rubrics"
-  default_prompt: "Use $android-hw-grader to grade the Android project in this directory against a saved rubric."
+  short_description: "Clone, identify and grade Android interview assignments with verified rubric scoring, AI-usage signals, comprehension questions and history"
+  default_prompt: "Use $android-hw-grader to grade the Android interview assignment at this repository URL: "

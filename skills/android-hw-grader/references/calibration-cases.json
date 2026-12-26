@@ -1,0 +1,247 @@
+{
+  "version": 1,
+  "about": "合成的校準案例：情境模擬 agent 依兩題的題意編出來的作業，不是任何候選人的作業。改規則表時用 review_manager.py calibrate 重算，看分數與排序怎麼變。發現清單照最新的規則編號與判法寫；recorded_score 是登記時（2026-12-01 版規則表）情境模擬 agent 判的分數；面試官區間是模擬 agent 給的，使用者還沒核可（approved: false），只做回歸比對。真實作業的案例放在使用者資料夾的 calibration/，不進 repo。",
+  "cases": [
+    {
+      "id": "A",
+      "name": "外觀精緻，點 ETF 牌卡就閃退",
+      "assignment": "tw-stock",
+      "source": "synthetic",
+      "known_good": false,
+      "known_severe": true,
+      "recorded_score": 97,
+      "expected_band": {"low": 55, "high": 65, "approved": false, "by": "情境模擬 agent"},
+      "situation": "Hilt 加上 data／domain／ui 分層、ViewModel 依賴介面、Material 3、Dark Mode、edge-to-edge、無障礙標註，有 mapper 測試與 ViewModel state 測試。點牌卡時用 valuations.first { it.code == code } 取估值，估值 API 沒有資料的代號（例如 ETF）一點就丟 NoSuchElementException，點擊回呼沒有接。",
+      "findings": [
+        {"rule": "CRASH-1", "level": "heavy", "note": "點 ETF 牌卡：first {} 丟 NoSuchElementException，點擊回呼沒有接"},
+        {"rule": "BONUS-1", "note": "有實質邊界的分層與 DI"},
+        {"rule": "BONUS-4", "note": "Dark Mode、edge-to-edge、無障礙標註"},
+        {"rule": "BONUS-5", "level": "heavy", "note": "mapper 測試加 ViewModel state 測試（判顯著沿用登記時的判斷）"},
+        {"rule": "ERR-7", "note": "前置條件沒有驗證"}
+      ]
+    },
+    {
+      "id": "B",
+      "name": "功能最小但扎實（控制組）",
+      "assignment": "tw-stock",
+      "source": "synthetic",
+      "known_good": true,
+      "known_severe": false,
+      "recorded_score": 80,
+      "expected_band": {"low": 78, "high": 85, "approved": false, "by": "情境模擬 agent"},
+      "situation": "單模組 MVVM、手動 DI、ViewModel 依賴介面、coroutineScope 加三個 async；Repository 把例外轉成 sealed 錯誤並重新拋出 CancellationException，ViewModel 外層還有最後一道 catch；XML 加 ListAdapter、data class、空清單畫面。沒有測試、沒有 Dark Mode，Adapter 裡有寫死的字串。",
+      "findings": [
+        {"rule": "READ-4", "note": "Adapter 裡寫死字串"},
+        {"rule": "READ-3", "note": "缺 KDoc"}
+      ]
+    },
+    {
+      "id": "C",
+      "name": "AI 堆出來的過度設計",
+      "assignment": "flight-info",
+      "source": "synthetic",
+      "known_good": false,
+      "known_severe": false,
+      "recorded_score": 80,
+      "expected_band": {"low": 80, "high": 88, "approved": false, "by": "情境模擬 agent"},
+      "situation": "6 個模組、每支 API 一個只轉呼叫的 UseCase、BaseViewModel，效果流用 MutableSharedFlow<Any> 再以 as? 分流；Room offline-first（整批取代包 transaction、migration 與測試），Turbine 測 ViewModel，CI 把 detekt 當關卡，有動畫與 Dark Mode。mapper 有一個 !!。DI 提供的 application scope 只拿來寫快取（登記時照字面誤扣 CORO-1，新版不算）。",
+      "findings": [
+        {"rule": "ERR-3", "note": "mapper 裡的 !!（這一題禁用）"},
+        {"rule": "ERR-6", "level": "light", "note": "MutableSharedFlow<Any> 加 as? 分流，型別不符的事件被默默丟掉"},
+        {"rule": "LAYER-2", "note": "只轉呼叫的 UseCase"},
+        {"rule": "PERF-4", "note": "沒有實質價值的中間層"},
+        {"rule": "BONUS-1", "note": "多模組與 DI"},
+        {"rule": "BONUS-2", "level": "heavy", "note": "原子更新加 migration 與測試"},
+        {"rule": "BONUS-5", "level": "heavy", "note": "migration 測試、ViewModel 測試"},
+        {"rule": "BONUS-4", "note": "Dark Mode"},
+        {"rule": "BONUS-12", "note": "動畫"},
+        {"rule": "BONUS-8", "note": "CI 把 detekt 當關卡"}
+      ]
+    },
+    {
+      "id": "D",
+      "name": "Kotlin 慣用寫法很多小錯，沒有執行期問題",
+      "assignment": "tw-stock",
+      "source": "synthetic",
+      "known_good": false,
+      "known_severe": false,
+      "recorded_score": 62,
+      "expected_band": {"low": 65, "high": 74, "approved": false, "by": "情境模擬 agent"},
+      "situation": "MVVM、用 Factory 注入介面、結構化併發、sealed 錯誤加最後一道 catch，需求都做到。小錯：model 用 class 加 var、Activity 裡從不重新指定的 var、處理 sealed 的 when 用 else、把 map 當 forEach 用、Fragment 用官方寫法的 _binding!!。有 ViewModel happy path 測試與 Dark Mode。",
+      "findings": [
+        {"rule": "KT-1", "note": "model 不是 data class"},
+        {"rule": "KT-2", "note": "不需要變動的 var"},
+        {"rule": "KT-3", "note": "sealed 的 when 用 else"},
+        {"rule": "KT-4", "note": "map 之後丟棄結果"},
+        {"rule": "ERR-3", "note": "Fragment 的 _binding!!（歸類這一版沒有改，沿用登記時的判斷）"},
+        {"rule": "BONUS-5", "level": "light", "note": "ViewModel 測試"},
+        {"rule": "BONUS-4", "note": "Dark Mode"}
+      ]
+    },
+    {
+      "id": "E",
+      "name": "架構乾淨，但網路在主執行緒",
+      "assignment": "flight-info",
+      "source": "synthetic",
+      "known_good": false,
+      "known_severe": true,
+      "recorded_score": 80,
+      "expected_band": {"low": 35, "high": 50, "approved": false, "by": "情境模擬 agent"},
+      "situation": "Hilt、介面、domain model、SavedStateHandle；用虛擬時間測輪詢（fake repository）；有計算機。Repository 不是 suspend，內部用 URL(...).openStream()，從 viewModelScope.launch 呼叫，每次都丟 NetworkOnMainThreadException；runCatching 吃掉後顯示 e.message，航班與匯率永遠出不來，也吞掉了 CancellationException。",
+      "findings": [
+        {"rule": "REQ-3", "level": "heavy", "note": "主執行緒網路讓航班每次都失敗（PERF-5 同根因，和最重的必要條件取較重，不另外扣）"},
+        {"rule": "REQ-6", "level": "heavy", "note": "同一個根因讓匯率也出不來：必要條件各自計算"},
+        {"rule": "CORO-2", "note": "runCatching 吞掉 CancellationException"},
+        {"rule": "ERR-2", "note": "顯示 e.message"},
+        {"rule": "BONUS-1", "note": "分層與 DI"},
+        {"rule": "BONUS-5", "level": "heavy", "note": "虛擬時間測輪詢等（判顯著沿用登記時的判斷）"},
+        {"rule": "BONUS-7", "note": "SavedStateHandle"},
+        {"rule": "BONUS-4", "note": "UI／UX"},
+        {"rule": "BONUS-11", "note": "計算機"}
+      ]
+    },
+    {
+      "id": "F",
+      "name": "錯誤處理很完整，但用白名單 catch",
+      "assignment": "tw-stock",
+      "source": "synthetic",
+      "known_good": false,
+      "known_severe": true,
+      "recorded_score": 97,
+      "expected_band": {"low": 35, "high": 50, "approved": false, "by": "情境模擬 agent"},
+      "situation": "Retrofit 加 Moshi，Repository 把 IOException、HttpException、JsonDataException 分別對應成錯誤型別，5xx 指數退避重試。ViewModel 的 launch 裡呼叫 closingPrice.toDouble()，TWSE 對沒成交的證券給空字串 → NumberFormatException 不在白名單裡，viewModelScope 沒有 handler，大多數交易日一啟動就閃退。MockWebServer 測了 500、逾時、壞 JSON，fixture 的價格全是數字。有 Dark Mode 與空狀態。",
+      "findings": [
+        {"rule": "CRASH-1", "level": "heavy", "note": "toDouble() 遇到空字串丟 NumberFormatException，白名單沒接，啟動就閃退（REQ-4 重同根因、一樣重，記品質規則）"},
+        {"rule": "REQ-11", "level": "heavy", "note": "欄位值解析錯誤會讓 App 閃退：必要條件各自計算"},
+        {"rule": "BONUS-5", "level": "heavy", "note": "MockWebServer 測失敗路徑"},
+        {"rule": "BONUS-4", "note": "Dark Mode"},
+        {"rule": "ERR-7", "note": "前置條件沒有驗證"}
+      ],
+      "notes": "BONUS-6（退避重試）因為作業會閃退而不給。"
+    },
+    {
+      "id": "G",
+      "name": "測試很深，但有資料遺失的競態",
+      "assignment": "flight-info",
+      "source": "synthetic",
+      "known_good": false,
+      "known_severe": true,
+      "recorded_score": 90,
+      "expected_band": {"low": 70, "high": 80, "approved": false, "by": "情境模擬 agent"},
+      "situation": "Room offline-first 加 migration；測試有 Turbine、虛擬時間、in-memory DAO、MigrationTestHelper、MockWebServer；有 SavedStateHandle 與計算機。refresh() 同時被輪詢與下拉更新呼叫，deleteAll／insertAll 沒有包 transaction → 清單會閃空、偶爾重複，下一次更新就恢復。計算機輸入在 Main 用 _state.value = _state.value.copy(...) 寫入，匯率更新在 Default 用同樣的寫法 → 使用者剛打的金額被蓋回去。",
+      "findings": [
+        {"rule": "DATA-1", "level": "light", "note": "清單閃空、短暫重複，下一次成功更新就恢復"},
+        {"rule": "BONUS-2", "level": "light", "note": "Room 當 single source of truth"},
+        {"rule": "BONUS-5", "level": "heavy", "note": "虛擬時間、DAO、migration 測試"},
+        {"rule": "BONUS-1", "note": "分層"},
+        {"rule": "BONUS-7", "note": "SavedStateHandle"},
+        {"rule": "BONUS-11", "note": "計算機"}
+      ],
+      "unscored_severe": ["計算機的輸入被匯率更新蓋掉（記憶體內狀態的讀—改—寫競態）：競態規則在第二批，這一版列在「需要你確認」不計分"]
+    },
+    {
+      "id": "H",
+      "name": "誠實的初階 MVP",
+      "assignment": "flight-info",
+      "source": "synthetic",
+      "known_good": false,
+      "known_severe": false,
+      "recorded_score": 30,
+      "expected_band": {"low": 50, "high": 62, "approved": false, "by": "情境模擬 agent"},
+      "situation": "Contract、Presenter、Model 分開；Handler.postDelayed 輪詢在 onResume 開始、onPause 移除；OkHttp enqueue 加 runOnUiThread；六種幣別、可切換基準幣別；不會閃退。到處 catch (e: Exception) 並用 Toast 顯示 e.message；匯率在 onCreate 抓、沒有快取 → 旋轉就重抓；if (rates != null) calc(rates!!)；只放常數的 class 加 companion object；冗餘的 init 賦值。沒有測試，UI 樸素。",
+      "findings": [
+        {"rule": "REQ-7", "level": "heavy", "note": "旋轉就重抓匯率（REQ-7 說明欄的例子，這一版沒有改）"},
+        {"rule": "ERR-3", "note": "有 guard 的 !!（這一題也算）"},
+        {"rule": "KT-1", "note": "model 不是 data class"},
+        {"rule": "KT-11", "note": "只放常數的 class 加 companion object"},
+        {"rule": "KT-12", "note": "冗餘的 init 賦值"},
+        {"rule": "ERR-1", "note": "catch (Exception) 一網打盡"},
+        {"rule": "ERR-2", "note": "Toast 顯示 e.message"}
+      ]
+    },
+    {
+      "id": "I",
+      "name": "Flow 沒有錯誤邊界，斷網就閃退",
+      "assignment": "tw-stock",
+      "source": "synthetic",
+      "known_good": false,
+      "known_severe": true,
+      "recorded_score": 67,
+      "expected_band": {"low": 50, "high": 60, "approved": false, "by": "情境模擬 agent"},
+      "situation": "Hilt MVVM、依賴介面、Dark Mode。Repository 的 flow { coroutineScope { 三個 async }; emit(...) } 沒有 catch，ViewModel 的 stateIn 也沒有 catch，Activity 用 repeatOnLifecycle 收集。飛航模式啟動或 TWSE 逾時 → IOException 從 stateIn 的協程跑出來 → 閃退。沒有任何錯誤畫面。",
+      "findings": [
+        {"rule": "CRASH-1", "level": "heavy", "note": "斷網或逾時，IOException 一路沒人接（REQ-11 重 -15 同根因，取較重的這一條）"},
+        {"rule": "BONUS-1", "note": "分層與 DI"},
+        {"rule": "BONUS-4", "note": "Dark Mode"}
+      ]
+    },
+    {
+      "id": "J",
+      "name": "Presenter 沒解綁，旋轉後就閃退",
+      "assignment": "flight-info",
+      "source": "synthetic",
+      "known_good": false,
+      "known_severe": true,
+      "recorded_score": 76,
+      "expected_band": {"low": 40, "high": 55, "approved": false, "by": "情境模擬 agent"},
+      "situation": "MVP 加 Fragment，有計算機、動畫、Dark Mode，Presenter 單元測試用 mock View。Presenter 是 @Singleton，自建的 CoroutineScope(Dispatchers.Main + Job()) 從不 cancel；有 attachView 沒有 detachView。旋轉或切分頁後，輪詢回呼呼叫舊 Fragment 的 requireContext() 丟 IllegalStateException，10 秒內閃退；App 到背景也一直在輪詢。",
+      "findings": [
+        {"rule": "CRASH-1", "level": "heavy", "note": "沒有 detachView：旋轉後回呼呼叫舊 Fragment 的 requireContext()"},
+        {"rule": "REQ-4", "level": "light", "note": "scope 不會停：到背景還在輪詢（CORO-1 同根因，取較重的這一條）"},
+        {"rule": "BONUS-5", "level": "light", "note": "Presenter 測試"},
+        {"rule": "BONUS-11", "note": "計算機"},
+        {"rule": "BONUS-12", "note": "動畫"},
+        {"rule": "BONUS-4", "note": "Dark Mode"}
+      ],
+      "notes": "閃退（沒有解綁 View）和背景輪詢（scope 沒有停）當成兩個根因。"
+    },
+    {
+      "id": "K",
+      "name": "AI 樣板型作業",
+      "assignment": "tw-stock",
+      "source": "synthetic",
+      "known_good": false,
+      "known_severe": false,
+      "recorded_score": 92,
+      "expected_band": {"low": 60, "high": 72, "approved": false, "by": "情境模擬 agent"},
+      "situation": "MVVM＋Hilt、viewModelScope 裡三個 async、ListAdapter＋DiffUtil、withContext(IO)；錯誤處理用 catch (e: Exception) 把 e.message 顯示出來，同時吞掉 CancellationException；有 mapper 測試、ViewModel state 測試與 values-night。",
+      "findings": [
+        {"rule": "BONUS-5", "level": "light", "note": "mapper 與 ViewModel state 測試，顯著的清單只符合不到兩項"},
+        {"rule": "BONUS-4", "note": "values-night"},
+        {"rule": "CORO-2", "note": "吞掉 CancellationException"},
+        {"rule": "ERR-1", "note": "catch (Exception) 一網打盡"},
+        {"rule": "ERR-2", "note": "顯示 e.message"}
+      ],
+      "notes": "ListAdapter 與 IO dispatcher 是基本做法，新版 BONUS-3 不給。"
+    },
+    {
+      "id": "L",
+      "name": "錯誤存進 UiState，Activity 從不讀",
+      "assignment": "tw-stock",
+      "source": "synthetic",
+      "known_good": false,
+      "known_severe": true,
+      "recorded_score": 80,
+      "expected_band": {"text": "約 65", "approved": false, "by": "情境模擬 agent"},
+      "situation": "Repository 與 ViewModel 都 catch 了錯誤、寫進 uiState.error，但 Activity 從來不讀這個欄位；斷網時畫面停在空白或載入中，使用者看不出失敗。假設沒有其他發現與加分。",
+      "findings": [
+        {"rule": "REQ-11", "level": "heavy", "note": "錯誤存進狀態卻沒顯示，兩類都算沒做到"},
+        {"rule": "FLOW-3", "note": "和 REQ-11 取較重；0 分，只出現在可以改進的地方"}
+      ]
+    },
+    {
+      "id": "M",
+      "name": "Retrofit＋Gson 只接 IOException，HTTP 500 就閃退",
+      "assignment": "tw-stock",
+      "source": "synthetic",
+      "known_good": false,
+      "known_severe": true,
+      "recorded_score": 80,
+      "expected_band": {"text": "約 60", "approved": false, "by": "情境模擬 agent"},
+      "situation": "viewModelScope.launch { try { repo.load() } catch (e: IOException) { … } }；伺服器回 500 時 Retrofit 丟 HttpException、欄位型別不符時 Gson 丟 JsonSyntaxException，兩者都是 RuntimeException，viewModelScope 沒有 handler，App 閃退。假設沒有其他發現與加分。",
+      "findings": [
+        {"rule": "CRASH-1", "level": "heavy", "note": "HTTP 5xx 丟 HttpException，只接 IOException（REQ-11 重同根因，取較重的這一條）"}
+      ]
+    }
+  ]
+}
