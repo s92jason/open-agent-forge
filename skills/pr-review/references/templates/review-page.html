@@ -1440,7 +1440,9 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         case 'maintainer': return made('維護者處理中', 'wait', '這一則由維護者親自處理。');
         case 'fixed': return made('已修好', 'ok', !row.version ? '這個問題修好了。' : row.update === false ? '你裝的版本已經修好了。' : '更新到 ' + row.version + ' 就有。');
         case 'closed': return made('不會修', 'no', '這一則不會修。');
-        case 'not_found': return made('還沒送出', 'idle', '還沒在 GitHub 上看到，可能還沒按送出。');
+        // unsure：沒有查成。不能說成還沒送出，不然已經送出的人會再送一次
+        case 'not_found': return row.unsure ? made('查不到進度', 'idle', '還沒查到有沒有送出。已經送出的話不用再送。')
+          : made('還沒送出', 'idle', '還沒在 GitHub 上看到，可能還沒按送出。');
         default: return made('查不到進度', 'idle', '暫時查不到這一則的進度。');
       }
     }
@@ -1692,7 +1694,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       if (loading) return { text: '正在查…', bad: false };
       var r = res || {};
       var when = r.checked_at ? whenText(new Date(r.checked_at * 1000).toISOString(), now, true) : '';
-      var since = when ? '下面是' + when + ' 查到的。' : '';
+      var since = when ? '上面是' + when + ' 查到的。' : '';
       if (r.error === 'rate_limited') {
         var retry = r.retry_at ? whenText(new Date(r.retry_at * 1000).toISOString(), now, true).replace(/^今天 /, '') : '';
         return { text: 'GitHub 暫時不讓查' + (retry ? '，' + retry + ' 之後會再查。' : '。') + since, bad: true };
@@ -1700,6 +1702,21 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       if (r.error) return { text: '連不到 GitHub，' + (since || '還沒查到過進度。'), bad: true };
       if (!when) return { text: '還沒查到過進度。', bad: false };
       return { text: '共 ' + (r.reports || []).length + ' 則 · 最後確認：' + when, bad: false };
+    }
+    // 「等你在 GitHub 上按送出」查了一次之後說什麼、幾秒後自己再查（0 是不再查）。res 是服務的回應，而且那一則還沒出現。
+    // asked：他按過「我送出了，查一次」；left：還可以自己再查幾次。failed：沒有查成，不知道有沒有送出。
+    // 「沒查成」和「查過了，還沒有」要分開說：說成還沒有的話，已經送出的人會再送一次，公開的回報收不回來
+    function sentCheck(res, now, asked, left) {
+      var r = res || {}, again = left > 0, wait = again ? r.wait || 60 : 0;
+      if (r.error === 'rate_limited') {
+        var at = r.retry_at ? whenText(new Date(r.retry_at * 1000).toISOString(), now, true).replace(/^今天 /, '') : '';
+        return { failed: true, wait: wait, text: 'GitHub 暫時不讓查' + (at ? '，' + at + ' 之後' + (again ? '會自己再查。' : '可以再查。') : '。') };
+      }
+      if (r.error) {
+        return { failed: true, wait: wait, text: (r.error === 'http' ? 'GitHub 出了問題' : '連不上 GitHub') + '，沒有查成。' + (again ? '等一下會自己再查。' : '') };
+      }
+      if (!asked) return { failed: false, wait: r.too_soon ? wait : 0, text: '' };  // 只是切回來看一眼：表單可能還在填，不催他
+      return { failed: false, wait: wait, text: (r.too_soon ? '剛查過，還沒看到這一則。' : '還沒在 GitHub 上看到這一則。') + (again ? '等一下會自己再查一次。' : '') };
     }
     // 第 2 步：把公開的內容依代稱切開，代稱的那一段另外標出來（不用 innerHTML）
     function splitAliases(text, aliases) {
@@ -1752,7 +1769,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       mentionEnd: mentionEnd, shortName: shortName, providerLabel: providerLabel, turnSource: turnSource,
       effortChoices: effortChoices, cleanResult: cleanResult, entryMark: entryMark, firstTab: firstTab,
       dayText: dayText, reportRow: reportRow, reportOrder: reportOrder, itemSteps: itemSteps, stepWords: stepWords,
-      whenText: whenText, stampText: stampText, shortEnvironment: shortEnvironment, reportsHeadline: reportsHeadline,
+      whenText: whenText, stampText: stampText, shortEnvironment: shortEnvironment, reportsHeadline: reportsHeadline, sentCheck: sentCheck,
       splitAliases: splitAliases, foldText: foldText, sizeText: sizeText, createSaver: createSaver, latestOnly: latestOnly,
       refreshFields: refreshFields, escCloses: escCloses, loginView: loginView, loginEnd: loginEnd, loginNote: loginNote,
       newerGithub: newerGithub, canReply: canReply, sendChoice: sendChoice, problemActions: problemActions, unsureLocks: unsureLocks,
@@ -5011,7 +5028,9 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       select(which);
       setGithub(github);
       focusHead();
-      return loadState();
+      var ready = loadState();
+      if (which === 'write') ready.then(function () { checkSent(false); });  // 在等他按送出的那一則：打開就查一次，和切回這個分頁一樣
+      return ready;
     }
     function close() {
       if (panel.hidden) return;
@@ -6239,7 +6258,12 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
           button('回去修改', 'rp-text', function (node) { unsend(s.report_id, node); })])
       ]), h('div', { class: 'rp-foot' }, [h('p', { class: 'rp-quiet', text: '已經送出過就不用再送。' }), stepBox,
         h('div', { class: 'rp-actions' }, [outLink('重新打開表單', s.form_url, 'rp-btn', target),
-          button('我送出了，查一次', 'rp-btn main', function () { checkSent(true); })])]));
+          checkButton()])]));
+    }
+    function checkButton() {
+      var node = button('我送出了，查一次', 'rp-btn main', function () { checkSent(true); });
+      node.setAttribute('data-key', 'sent-check');
+      return node;
     }
     function resetDraft() {
       var current = actionReq.start();
@@ -6266,16 +6290,60 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         stepMessage(res.unreachable ? UNREACHABLE : (res.message || '沒有回去，請再按一次。'), 'bad');
       });
     }
-    // 查那一則送出了沒：不輪詢，只在分頁重新看得見時與按「我送出了，查一次」時查
-    function checkSent(fromButton) {
-      var before = !!(view && view.sent && view.sent.found);
-      return loadStatus(true, fromButton).then(function (res) {
-        if (res && res.too_soon && fromButton) { stepMessage(TOO_SOON, 'note'); return null; }
-        return loadState().then(function () {
-          if (!before && view && view.sent && view.sent.found) announcer.textContent = '送出了。';  // 焦點不跳走，用朗讀告訴他
-          else if (fromButton && res && res.ok && view && view.step === 'sent') stepMessage('還沒在 GitHub 上看到這一則。', 'note');
-        });
+    // 查那一則送出了沒：分頁重新看得見、打開側欄、按「我送出了，查一次」時查。不一直輪詢：剛查過、沒查成、或他說送出了
+    // 卻還沒看到的，等到查了有用的時候自己再查，次數有上限（沒登入的查詢整個辦公室共用每小時 60 次）
+    var sentReq = PageLogic.latestOnly();
+    var sentTimer = null;
+    var SENT_CHECKS = 3;
+    var sentPlan = {};  // 現在等的那一則：{ id, asked: 按過「我送出了」, left: 還可以自己再查幾次, said: 畫面上由這裡寫的那一句 }
+    function awaiting() { return view && view.step === 'sent' && view.sent && !view.sent.found ? view.sent.report_id : null; }
+    // why：true 是他按的、false 是切回來或打開側欄、'timer' 是時間到了自己查
+    function checkSent(why) {
+      var id = awaiting();
+      clearTimeout(sentTimer);
+      if (!id) return;
+      if (sentPlan.id !== id) sentPlan = { id: id, asked: false, left: 0, said: null };
+      var plan = sentPlan, current = sentReq.start();
+      if (why === true) { plan.asked = true; plan.left = SENT_CHECKS; }
+      else if (why === 'timer') plan.left -= 1;
+      else plan.left = Math.max(plan.left, 1);
+      if (why === true) {  // 最久要等十秒：馬上說在查，也不讓他連按
+        saySent('正在查…', 'note');
+        busySent(true);
+        focusById('report-step-msg');
+      }
+      loadStatus(true, false).then(function (res) {
+        return loadState().then(function () { return res; });
+      }).then(function (res) {
+        if (!current()) return;  // 之後又查了一次：由那一次說結果、放開按鈕
+        busySent(false);
+        if (view && view.sent && view.sent.report_id === id && view.sent.found) { announcer.textContent = '送出了。'; return; }  // 焦點不跳走，用朗讀告訴他
+        if (awaiting() !== id) return;
+        if (!res || !res.ok) {
+          var gone = !res || res.unreachable;
+          if (gone || plan.asked) saySent(gone ? UNREACHABLE : (res.message || '沒有查成，請再按一次。'), 'bad');
+          return;
+        }
+        var made = PageLogic.sentCheck(res, Date.now(), plan.asked, plan.left);
+        // 沒查成的時候不用在這裡等：先寫下一則，這一則之後在「我的回報」看得到
+        saySent(made.text, made.failed ? 'bad' : 'note', made.failed ? [button('先寫下一則', 'rp-text', resetDraft)] : null);
+        if (made.wait) sentTimer = setTimeout(function () { sentLater(id); }, made.wait * 1000);
       });
+    }
+    // 時間到了。側欄關著、分頁看不見時不查：打開側欄、切回來的時候本來就會查
+    function sentLater(id) {
+      if (awaiting() === id && !panel.hidden && document.visibilityState === 'visible') checkSent('timer');
+    }
+    function busySent(on) {
+      var node = writePane.querySelector(sameKey('sent-check'));
+      if (node) setBusy(node, on);
+    }
+    // 不是他按的那幾次，不蓋掉別的訊息（例如「表單沒有打開」）；自己寫的那一句，情況變了就換掉或拿掉
+    function saySent(text, kind, actions) {
+      var now = stepBox && stepBox.firstChild;
+      if (now && now !== sentPlan.said && !sentPlan.asked) return;
+      stepMessage(text, kind, actions);
+      sentPlan.said = stepBox && stepBox.firstChild;
     }
 
     // ---- 複製（只認預覽的編號）：按下的那一刻就要開始寫剪貼簿（Safari 要求），內容等服務確認過再放進去 ----
@@ -6388,6 +6456,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         if (shotsId() !== info.id || panel.hidden) return;  // 等的時候離開了：不打開分頁
         var state = pasted[info.id] = pasted[info.id] || { copied: [] }, first = !state.copied.length;
         state.text = '';
+        state.trouble = false;
         state.actions = [];
         state.started = true;
         state.failed = !copied;
@@ -6428,7 +6497,17 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         if (res.ok && res.done) { shotsOver(id, res, '截圖貼好了。'); return; }
         var state = pasted[id] = pasted[id] || { copied: [] }, text = res.ok ? '' : res.unreachable ? UNREACHABLE : res.message || '';
         if (res.ok && typeof res.left === 'number' && res.left < shotsLeft(id)) text = '還差 ' + res.left + ' 張。';
-        if (text && text !== state.text) { state.text = text; state.kind = res.ok ? 'note' : 'bad'; state.actions = []; redrawShots(); return; }
+        // 又查得到了：剛才「查不到」的那一句不留著。只拿掉那一句，「還差 1 張」「已複製」照舊；
+        // skipped 是離上一次太近、沒有真的去查，不算又查得到了
+        var healed = res.ok && !res.skipped && !!state.trouble;
+        if (healed || (text && text !== state.text)) {
+          state.text = text;
+          state.trouble = !res.ok;
+          state.kind = res.ok ? 'note' : 'bad';
+          state.actions = [];
+          redrawShots();
+          return;
+        }
         watchShots();
       });
     }
@@ -6796,7 +6875,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       if (onLogin()) return;
       if (screen() === 'shots') { checkShots(); return; }
       loadState().then(function () {
-        if (view && view.step === 'sent' && view.sent && !view.sent.found) checkSent(false);
+        if (awaiting()) checkSent(false);
         else if (tab === 'mine') loadStatus(false, false);
       });
     });

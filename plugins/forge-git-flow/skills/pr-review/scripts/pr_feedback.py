@@ -27,7 +27,9 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import json
+import math
 import os
 import platform
 import re
@@ -61,8 +63,12 @@ GITHUB_API = "https://api.github.com"
 STATUS_TTL_SECONDS = 300
 # 「重新查」「我送出了，查一次」最短間隔：再按寫「剛查過，一分鐘後可以再查。」
 MIN_REFRESH_SECONDS = 60
-# 開了表單卻沒送出的回報編號留幾天（之後從清單拿掉）
+# 開了表單卻沒送出的回報編號留幾天：最後一次查成功的時候已經超過這麼久、而且 GitHub 上沒有，才從清單拿掉
 UNSENT_DAYS = 3
+# 一直查不成（連不上 GitHub）時最多留幾天，清單才不會一直變長
+UNSENT_MAX_DAYS = 30
+# 回給頁面的「多久後再查」最長多久（秒）：GitHub 的額度一小時重設一次
+MAX_WAIT_SECONDS = 3600
 # 命令列：同一個錯誤在這段時間內再產生連結時沿用同一個回報編號，免得出錯幾次就多幾個沒送出的編號
 REUSE_SECONDS = 600
 # 帶進回報的錯誤要多新
@@ -903,8 +909,13 @@ def _no_fences(text: str) -> str:
 _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 # 控制字元，加上會改變顯示方向的字（公開的內容和看到的要一樣）
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
-_CODE_RE = re.compile(r"^(`{3,}|~{3,})[^\n]*\n.*?(?:^\1[`~]*[ \t]*$|\Z)|(`+)(?!`)[^\n]+?(?<!`)\2(?!`)", re.DOTALL | re.MULTILINE)
-_IMAGE_RE = re.compile(r"!\[[^\]\n]*\]\(\s*<?https?://|<img\b[^>]*\bsrc\s*=", re.IGNORECASE)
+# 下面兩條會拿來看公開庫的 issue，內文是任何人都能寫的（最多 65,536 字）。比對的時候 Python 不讓別的執行緒動，
+# 所以每一條都不能有「比對失敗就從下一個字再試一次、每次又掃到底」的寫法，不然一則塞滿反引號的 issue 就讓整個服務停十幾秒。
+# 一串反引號（或 ~）只從開頭、整串一起算（前後的 (?<!`)、(?!`)）：GitHub 也是這樣認的
+_CODE_RE = re.compile(r"^(`{3,}(?!`)|~{3,}(?!~))[^\n]*\n.*?(?:^\1[`~]*[ \t]*$|\Z)|(?<!`)(`+)(?!`)[^\n]+?(?<!`)\2(?!`)",
+                      re.DOTALL | re.MULTILINE)
+# 圖的說明最多看 500 字；<img 的屬性看到下一個 < 為止
+_IMAGE_RE = re.compile(r"!\[[^\]\n]{0,500}\]\(\s*<?https?://|<img\b[^<>]*\bsrc\s*=", re.IGNORECASE)
 
 
 def attached_file(raw: Any) -> Optional[Dict[str, Any]]:
@@ -971,9 +982,19 @@ def change_report(report_id: str, **change: Any) -> bool:
         return True
 
 
-def _prune(reports: List[Dict[str, Any]], now: float) -> List[Dict[str, Any]]:
-    """開了表單卻一直沒在 GitHub 上出現的編號，幾天後拿掉。"""
-    return [r for r in reports if r.get("issue") or _age_seconds(r.get("created_at"), now) < UNSENT_DAYS * 86400]
+def _prune(reports: List[Dict[str, Any]], cache: Optional[Dict[str, Any]], now: float) -> List[Dict[str, Any]]:
+    """拿掉開了表單卻沒有送出的：最後一次查成功（``cache`` 的 ``fetched_at``）時已經開了 :data:`UNSENT_DAYS` 天、GitHub 上也沒有。
+
+    看的是查成功的時間，不是現在：送出之後放幾天假才再打開頁面的，要先查過才知道他送出了沒。"""
+    looked, seen = float((cache or {}).get("fetched_at") or 0), (cache or {}).get("items") or {}
+
+    def keep(report: Dict[str, Any]) -> bool:
+        if report.get("issue") or report["id"] in seen:
+            return True
+        made = report.get("created_at")
+        return _age_seconds(made, looked) < UNSENT_DAYS * 86400 and _age_seconds(made, now) < UNSENT_MAX_DAYS * 86400
+
+    return [report for report in reports if keep(report)]
 
 
 def remove_report(report_id: str) -> bool:
@@ -1076,7 +1097,7 @@ def build_report(*, repo_paths: Iterable[Path] = (), gitea_version: Optional[str
         "error": _error_text(error, mask) if error else "",
     }
     with locked("reports"):
-        reports = _prune(load_reports(), moment)
+        reports = _prune(load_reports(), _read_cache(str(spec["repo"])), moment)
         reuse = next((r for r in reports if not r.get("issue") and _age_seconds(r.get("created_at"), moment) < REUSE_SECONDS
                       and r.get("error_at") == (error or {}).get("at") and not r.get("preview")), None)
         report_id = str(reuse["id"]) if reuse else new_report_id(spec)
@@ -1705,6 +1726,23 @@ def _current(report: Dict[str, Any], items: Dict[str, Dict[str, Any]], spec: Dic
     return {"key": "not_found"}, None, False
 
 
+def _not_sure(report: Dict[str, Any], status: Dict[str, Any], cache: Optional[Dict[str, Any]]) -> bool:
+    """「還沒在 GitHub 上看到」是真的查過才這樣說，還是沒查成（這一次出錯，或打開表單之後還沒有查成功過）。"""
+    if status.get("key") != "not_found":
+        return False
+    return bool((cache or {}).get("error")) or _age_seconds(report.get("created_at"), float((cache or {}).get("fetched_at") or 0)) < 0
+
+
+def _next_look(result: Dict[str, Any], age: float, now: float) -> int:
+    """再過幾秒去查才有用：剛查過的等滿最短間隔，被限流的等 GitHub 說的時間，其他的一分鐘。頁面照它排下一次。"""
+    wait: float = MIN_REFRESH_SECONDS
+    if result["too_soon"]:
+        wait = MIN_REFRESH_SECONDS - age
+    elif result["error"] == "rate_limited":
+        wait = float(result["retry_at"] or now) - now
+    return min(MAX_WAIT_SECONDS, max(0, math.ceil(wait)) + 1)
+
+
 def timeline(report: Dict[str, Any], status: Dict[str, Any]) -> List[Dict[str, Any]]:
     """一則的時間軸（§8.7）：送出（issue 的 ``created_at``）、中間每一步（這台電腦第一次查到的時間）、
     已修好或已關閉（``closed_at``）。這台電腦沒查到過的步驟不補畫。"""
@@ -1832,7 +1870,8 @@ def report_statuses(*, force: bool = False, now: Optional[float] = None, who: Op
 
     ``force``（「重新查」「我送出了，查一次」、分頁重新看得見時）略過快取，但離上次查不到 :data:`MIN_REFRESH_SECONDS` 秒時
     照樣用快取並回 ``too_soon``。查不到時（被限流、沒網路）照樣列出每一則（沿用上次查到的），``error`` 寫原因、
-    ``checked_at`` 是上次查到的時間、``retry_at`` 是被限流時什麼時候會再查。
+    ``checked_at`` 是上次查到的時間、``retry_at`` 是被限流時什麼時候會再查、``wait`` 是再過幾秒去查才有用。
+    連不上或 GitHub 出錯之後，``force`` 可以馬上再試（沒有用掉額度，網路可能已經好了）；只有被限流一定要等。
     查到的每一則記下：GitHub 上的編號與網址、送出與結束的時間、這台電腦第一次查到每一步的時間。
 
     登入的人（``who`` 是帳號名稱）用他的身分查：``opener`` 帶著他的登入，``events`` 查一則的標籤紀錄（每一步真正的時間）。
@@ -1840,10 +1879,10 @@ def report_statuses(*, force: bool = False, now: Optional[float] = None, who: Op
     """
     spec = contract()
     moment = time.time() if now is None else now
-    reports = _prune(load_reports(), moment)
+    reports = load_reports()
     installed = plugin_version()
     result: Dict[str, Any] = {"ok": True, "repo": spec["repo"], "installed": installed, "reports": [], "error": None,
-                              "checked_at": None, "retry_at": None, "too_soon": False, "counts": _counts([]),
+                              "checked_at": None, "retry_at": None, "too_soon": False, "wait": None, "counts": _counts([]),
                               "new_url": f"{GITHUB_WEB}/{spec['repo']}/issues"}
     if not reports:
         return result
@@ -1854,7 +1893,8 @@ def report_statuses(*, force: bool = False, now: Optional[float] = None, who: Op
     result["too_soon"] = bool(force and age < MIN_REFRESH_SECONDS)
     fresh = age < (MIN_REFRESH_SECONDS if force else STATUS_TTL_SECONDS)
     fetched = False
-    waiting = bool(cache and cache.get("retry_at", 0) > moment and cache.get("who") == who)
+    waiting = bool(cache and cache.get("retry_at", 0) > moment and cache.get("who") == who
+                   and not (force and cache.get("error") != "rate_limited"))
     if not fresh and _needs_lookup(reports, spec) and not waiting:
         try:
             cache = {"repo": repo, "fetched_at": moment, "items": _fetch(spec, opener), "error": None}
@@ -1869,7 +1909,7 @@ def report_statuses(*, force: bool = False, now: Optional[float] = None, who: Op
                 retry = moment + MIN_REFRESH_SECONDS
             cache = {**(cache or {}), "repo": repo, "who": who, "error": "rate_limited" if limited else "http",
                      "retry_at": retry, "fetched_at": (cache or {}).get("fetched_at", 0)}
-        except (urllib.error.URLError, OSError, ValueError):
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
             cache = {**(cache or {}), "repo": repo, "who": who, "error": "network", "retry_at": moment + MIN_REFRESH_SECONDS,
                      "fetched_at": (cache or {}).get("fetched_at", 0)}
         with locked("cache"):
@@ -1882,6 +1922,8 @@ def report_statuses(*, force: bool = False, now: Optional[float] = None, who: Op
     result["checked_at"] = (cache or {}).get("fetched_at") or None
     if result["error"] == "rate_limited":
         result["retry_at"] = (cache or {}).get("retry_at")
+    result["wait"] = _next_look(result, age, moment)
+    reports = _prune(reports, cache, moment)
     checked_iso = iso(float(result["checked_at"])) if result["checked_at"] else None
     exact = _exact_steps(reports, items, spec, events) if fetched and events is not None else {}
     replies = _load_replies()
@@ -1915,8 +1957,12 @@ def report_statuses(*, force: bool = False, now: Optional[float] = None, who: Op
                 asked = _asked_again(item, answered_at(report, replies), report.get("image_at")) if events is None else None
             if asked and asked != report.get("asked_at"):
                 change["asked_at"] = asked
-            if _own_shots(report.get("shots")) and int(item.get("images") or 0) >= _own_shots(report.get("shots")):
-                change["shots"] = 0  # 在 GitHub 的表單上、或編輯那一則時已經放了圖
+            if _own_shots(report.get("shots")):
+                pictures = int(item.get("images") or 0)
+                if pictures >= _own_shots(report.get("shots")):
+                    change["shots"] = 0  # 在 GitHub 的表單上、或編輯那一則時已經放了圖
+                elif report.get("form_shots") != pictures:
+                    change["form_shots"] = pictures  # 只放了幾張：剩下的貼在留言裡時，兩邊要加起來算
             if report.get("draft") is not None:
                 change["draft"] = None  # 已經在 GitHub 上了：留給「回去修改」的那一份不用了
             report.update(change)
@@ -1929,7 +1975,7 @@ def report_statuses(*, force: bool = False, now: Optional[float] = None, who: Op
             "id": report["id"], "created_at": report.get("created_at"), "issue": report.get("issue"),
             "url": report.get("url") or search, "form_url": report.get("form_url"),
             "preview_id": (report.get("preview") or {}).get("id"), "omitted": (report.get("preview") or {}).get("omitted") or [],
-            "title": report.get("title") or "", **status,
+            "title": report.get("title") or "", **status, "unsure": _not_sure(report, status, cache),
             "since": _since(report, status), "timeline": steps_view,
             "stale": stale, "as_of": report.get("last_at") if stale else checked_iso,
             # 從頁面回覆過、還在等下一步的：回覆送出的時間。是誰開的：登入別的帳號時不能替他回
@@ -1981,8 +2027,8 @@ def page_state() -> Dict[str, Any]:
     （打開「我的回報」看過一次就消失）。約定檔讀不到時 ``available`` 是 False，頁面不放入口。"""
     try:
         spec = contract()
-        reports = _prune(load_reports(), time.time())
         cache = _read_cache(str(spec["repo"]))
+        reports = _prune(load_reports(), cache, time.time())
         items = (cache or {}).get("items") or {}
         installed = plugin_version()
         pairs = [(report, _current(report, items, spec, installed)[0]) for report in reports]

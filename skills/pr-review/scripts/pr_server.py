@@ -1430,12 +1430,13 @@ def make_server(
         "/api/feedback/login/poll": service.feedback_login_poll,
         "/api/feedback/login/cancel": service.feedback_login_cancel,
         "/api/feedback/logout": service.feedback_logout,
-        # 截圖由使用者自己貼到 GitHub：這裡只查貼好了沒，圖本身不會送到服務
+        # 截圖由使用者自己貼到 GitHub：這裡只查貼好了沒，圖本身不會送到服務。用表單送出的人也要貼，所以沒有登入這個功能時照樣能用
         "/api/feedback/shots/check": service.feedback_shots_check,
         "/api/feedback/shots/drop": service.feedback_shots_drop,
     }
+    # 要有登入這個功能才有的端點（約定檔沒有 client ID 時和不存在一樣）
     login_paths = {"/api/feedback/submit", "/api/feedback/reply/send", "/api/feedback/login", "/api/feedback/login/poll",
-                   "/api/feedback/login/cancel", "/api/feedback/logout", "/api/feedback/shots/check"}
+                   "/api/feedback/login/cancel", "/api/feedback/logout"}
     # 回應是逐行的 JSON、邊產生邊送的端點
     streams: Dict[str, Callable[[Dict[str, Any], Callable[[Dict[str, Any]], None], CancelToken], None]] = {
         "/api/ai/ask": service.ai_ask,

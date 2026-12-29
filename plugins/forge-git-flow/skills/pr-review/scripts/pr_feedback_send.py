@@ -448,7 +448,9 @@ def _count_pasted(repo: str, number: int, after: str, by: Optional[str], now: fl
 def check_shots(report_id: str, now: Optional[float] = None) -> Dict[str, Any]:
     """「還差截圖」的畫面問：貼好了沒。貼的圖夠了就記下來（``done``），不夠就回還差幾張（``left``）與多久後再問（``wait``，秒）。
 
-    圖由使用者自己貼到 GitHub（GitHub 沒有給 App 上傳圖片的方法），所以只能看那一則的留言裡有沒有出現圖。"""
+    圖由使用者自己貼到 GitHub（GitHub 沒有給 App 上傳圖片的方法），所以只能看那一則的留言裡有沒有出現圖，
+    再加上他在表單上就放好的（``form_shots``，查進度時記下的）。離上一次太近時不去查，回 ``skipped``：
+    那不是「查成功了」，頁面上「查不到」的那一句要留著。"""
     moment = time.time() if now is None else now
     entry = next((r for r in feedback.load_reports() if r.get("id") == report_id), None)
     if entry is None:
@@ -462,7 +464,7 @@ def check_shots(report_id: str, now: Optional[float] = None) -> Dict[str, Any]:
     wait, gap = SHOT_WAIT[signed], SHOT_GAP[signed]
     waited = moment - _shot_checks.get(report_id, float("-inf"))
     if 0 <= waited < gap:
-        return {"ok": True, "done": False, "left": want, "wait": max(1, int(gap - waited) + 1)}
+        return {"ok": True, "done": False, "skipped": True, "left": want, "wait": max(1, int(gap - waited) + 1)}
     _shot_checks[report_id] = moment
     after = str(entry.get("issue_at") or "")
     try:
@@ -473,6 +475,7 @@ def check_shots(report_id: str, now: Optional[float] = None) -> Dict[str, Any]:
             clock = datetime.fromtimestamp(error.retry_at).strftime("%H:%M")
             return {"ok": False, "message": f"GitHub 要等到 {clock} 才能再查，到時候會自己再查。", "wait": max(30, int(error.retry_at - moment) + 1)}
         return {"ok": False, "message": "查不到貼好了沒，連不上 GitHub。等一下會再查。", "wait": 30}
+    total += entry["form_shots"] if isinstance(entry.get("form_shots"), int) else 0
     if total < want:
         return {"ok": True, "done": False, "left": want - total, "wait": wait}
     feedback.change_report(report_id, shots=0, image_at=last or feedback.iso(moment))
