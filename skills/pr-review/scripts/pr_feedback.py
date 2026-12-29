@@ -75,7 +75,8 @@ RECENT_ERRORS = 5
 # GitHub 的網址太長會被拒絕；留一點餘裕。一個中文字在網址裡佔 9 個字元，大約 700 多個中文字就滿（§8.5）
 MAX_URL_CHARS = 7000
 MAX_TITLE_CHARS = 200
-# 內文只剩一欄，舊草稿的三欄（各 5,000 字）併進來也放得下
+# 內文最多公開幾個字（只剩一欄，舊草稿的三欄各 5,000 字併進來也放得下）。
+# 只在產生會公開的那一份時擋（_too_long）；草稿存全文，不然切走再回來時後半段已經不見了
 MAX_FIELD_CHARS = 16000
 MAX_REPLY_CHARS = 5000
 # 附上的文字檔：只公開最後幾行。整則的長度要在 GitHub 的上限（API 的錯誤訊息寫 65536 字）以內
@@ -1228,7 +1229,8 @@ def update_draft(patch: Dict[str, Any], base: Optional[int], *, state_dir: Optio
             for key in USER_FIELDS:
                 value = fields.get(key)
                 if isinstance(value, str):
-                    value = value[:MAX_TITLE_CHARS if key == "title" else MAX_FIELD_CHARS]
+                    if key == "title":
+                        value = value[:MAX_TITLE_CHARS]  # 頁面的輸入框本來就只能打這麼多
                     if draft["fields"][key] != value:
                         draft["fields"][key] = value
                         content = True
@@ -1251,6 +1253,14 @@ def update_draft(patch: Dict[str, Any], base: Optional[int], *, state_dir: Optio
             draft["preview"] = None
         _note_pr(draft, state_dir)
         return {"ok": True, "draft": save_draft(draft)}
+
+
+def _too_long(draft: Dict[str, Any]) -> Optional[str]:
+    """內文超過能公開的長度時，要給使用者看的說明（和頁面按「預覽公開內容」時寫的一樣）；沒超過是 None。"""
+    size = len(draft["fields"]["actual"])
+    if size <= MAX_FIELD_CHARS:
+        return None
+    return f"「發生了什麼事」最多 {MAX_FIELD_CHARS} 字，現在有 {size} 字。長的紀錄請存成 .log 檔，再加進來。"
 
 
 def _preview_id(title: str, fields: Dict[str, str]) -> str:
@@ -1343,7 +1353,7 @@ def page_contract() -> Dict[str, Any]:
 def preview(base: Optional[int], context: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
     """「預覽公開內容」：照送出的樣子產生一份，記在草稿裡（之後送出的就是這一份），回傳給頁面顯示。
 
-    必填的沒寫時不產生（``missing``）。不確定的名稱預設也換掉，所以送出的按鈕不用等使用者一項一項處理。"""
+    必填的沒寫時不產生（``missing``），內文太長時也不產生（不默默截掉：後面那一段常常就是錯誤訊息）。不確定的名稱預設也換掉，所以送出的按鈕不用等使用者一項一項處理。"""
     spec = contract()
     moment = time.time() if now is None else now
     with locked("draft"):
@@ -1353,6 +1363,9 @@ def preview(base: Optional[int], context: Dict[str, Any], now: Optional[float] =
         missing = [key for key in page_contract()["required"] if key in USER_FIELDS and not draft["fields"][key].strip()]
         if missing:
             return {"ok": False, "missing": missing}
+        too_long = _too_long(draft)
+        if too_long:
+            return {"ok": False, "message": too_long}
         made = _make_preview(draft, spec, context, moment)
         draft.update(preview=made, step="confirm", report_id=made["fields"]["report_id"])
         _note_pr(draft, context.get("state_dir"))
@@ -1381,10 +1394,10 @@ def toggle_name(key: str, preview_id: str, context: Dict[str, Any], now: Optiona
 
 def stale(draft: Dict[str, Any], spec: Dict[str, Any], context: Dict[str, Any], moment: float) -> Dict[str, Any]:
     """編號對不上（別的分頁改過）：照草稿現在的內容重新產生一份、重新顯示會公開的內容（§8.1）。
-    草稿已經送出了、或必填的不齊（別的分頁正在改內容）時不產生，只回 ``stale``，頁面重讀草稿換過去。
+    草稿已經送出了、必填的不齊或內文太長（別的分頁正在改內容）時不產生，只回 ``stale``，頁面重讀草稿換過去。
     呼叫的人要拿著 ``draft`` 的鎖。"""
     required = [key for key in page_contract()["required"] if key in USER_FIELDS]
-    if draft["step"] != "sent" and all(draft["fields"][key].strip() for key in required):
+    if draft["step"] != "sent" and all(draft["fields"][key].strip() for key in required) and not _too_long(draft):
         made = _make_preview(draft, spec, context, moment)
         draft.update(preview=made, step="confirm", report_id=made["fields"]["report_id"])
         save_draft(draft)

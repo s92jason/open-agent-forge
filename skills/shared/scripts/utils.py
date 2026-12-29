@@ -198,6 +198,9 @@ def resolve_branch_base() -> dict:
 
     Priority: BASE_COMMIT env > BASE_REF env > auto-detect local main/master/develop.
     Remote-tracking refs are forbidden (local-only mode).
+
+    ``base_commit`` is always a full SHA, even when BASE_COMMIT is something like ``HEAD~3`` or ``main``:
+    callers keep it across later commits and use it as a cache key, so it must not move.
     """
     if not is_git_repo():
         raise SystemExit("Not inside a git repository.")
@@ -208,7 +211,7 @@ def resolve_branch_base() -> dict:
     base_commit_env = os.environ.get("BASE_COMMIT")
     if base_commit_env:
         try:
-            run(["git", "rev-parse", "--verify", "--quiet", f"{base_commit_env}^{{commit}}"], check=True)
+            base_commit = run(["git", "rev-parse", "--verify", "--quiet", f"{base_commit_env}^{{commit}}"], check=True)
         except Exception:
             raise SystemExit(f"BASE_COMMIT not found locally: {base_commit_env}")
         return {
@@ -216,9 +219,9 @@ def resolve_branch_base() -> dict:
             "current_branch": br,
             "head": head,
             "base_ref": None,
-            "base_commit": base_commit_env,
-            "range": f"{base_commit_env}..{head}",
-            "notes": ["BASE_COMMIT provided; no ref resolution performed."],
+            "base_commit": base_commit,
+            "range": f"{base_commit}..{head}",
+            "notes": [f"BASE_COMMIT provided: {base_commit_env}"],
         }
 
     remote_ref_re = re.compile(r"^(refs/remotes/|origin/|upstream/)", re.IGNORECASE)

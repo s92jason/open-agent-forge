@@ -5999,7 +5999,11 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
             return window.createImageBitmap(files[index]).then(function (bitmap) {
               if (gone()) { bitmap.close(); return null; }
               return new Promise(function (resolve) {
-                editShot(bitmap, [], function (shot) { var now = fileTarget() || target; now.list.push(shot); now.changed(); }, resolve);
+                var added = false;
+                editShot(bitmap, [], function (shot) { added = true; var now = fileTarget() || target; now.list.push(shot); now.changed(); }, function () {
+                  if (!added) bitmap.close();  // 沒有要加的圖不佔著記憶體；加進清單的，拿掉它的時候才釋放
+                  resolve();
+                });
               });
             }, function () { problems.push('「' + (files[index].name || '這張圖') + '」打不開，可能不是圖檔。'); say(); });
           });
@@ -6088,8 +6092,9 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         return { bitmap: bitmap, boxes: boxes, canvas: canvas, blob: blob };
       });
     }
+    // 不釋放 bitmap：已經在清單裡的圖取消之後還要用。釋放由打開它的那一段（takeFiles）與「拿掉」負責
     function editShot(bitmap, before, done, closed) {
-      var boxes = before.slice(), picked = -1, from = null, draft = null, asked = 0, history = [], used = false;
+      var boxes = before.slice(), picked = -1, from = null, draft = null, asked = 0, history = [];
       var canvas = h('canvas', { class: 'rp-draw', tabindex: '0', role: 'application', 'aria-label': '截圖', 'aria-describedby': 'report-shot-keys' });
       canvas.width = bitmap.width;
       canvas.height = bitmap.height;
@@ -6188,7 +6193,6 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         setBusy(use, true);
         encodeShot(bitmap, boxes, 1).then(function (shot) {
           if (!dialog.open) return;  // 等的時候按了取消
-          used = true;
           done(shot);
           dialog.close();
         }, function () { setBusy(use, false); message(said, 'report-shot-msg', '沒有存成圖，請再按一次。', 'bad'); });
@@ -6203,7 +6207,6 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       });
       dialog.addEventListener('close', function () {
         dialog.remove();
-        if (!used && !before.length) bitmap.close();  // 沒有要用的圖不佔著記憶體
         if (back && back.isConnected) back.focus({ preventScroll: true }); else focusAdd();
         if (closed) closed();
       });

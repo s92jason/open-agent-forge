@@ -175,9 +175,24 @@ git diff $BASE..HEAD
 2. 依偵測到的語言套用標準（Kotlin → KDoc、Python → PEP 257、JS/TS → JSDoc、Java → Javadoc）
 3. 同一檔案中已有的 docstring 格式（保持一致）
 
-**2-4. 撰寫並寫入 Docstring**
+**2-4. 先記下寫入前的內容，再寫入 Docstring**
 
-用 Edit 工具直接修改原始檔案。內容包含：用途說明、Parameters、Return value、Throws。
+寫第一個 docstring 之前先執行這段（不會動到工作目錄，也不會出現在 `git stash list`）：
+
+```bash
+if SNAP=$(git stash create); then
+  SNAP=${SNAP:-$(git rev-parse HEAD)}  # 沒有輸出：沒有還沒 commit 的改動，記現在的 commit
+  echo "寫入前的內容：$SNAP"
+  git diff --name-only  # 原本就有改動還沒 git add 的檔案
+else
+  SNAP=  # 失敗時裡面是 git 的訊息，不是 commit
+fi
+```
+
+- 記住完整的 `$SNAP` 與列出的檔案，Step 3 會用到（每次開新的 shell 變數會不見，要重新帶入）。
+- `$SNAP` 是空的（例如衝突還沒解完、有檔案用 `git add -N` 加過）：把 git 的訊息告訴使用者，這次不補 docstring，直接進入 Step 4。沒有記下來就寫，之後沒辦法只還原 docstring。
+
+用 Edit 工具直接修改原始檔案，並記下改過哪些檔案。內容包含：用途說明、Parameters、Return value、Throws。
 行內說明只在 WHY 不明顯時加（不解釋 WHAT）。
 
 **2-5. 輸出摘要並進行 Staging 橋接（Step 3）**
@@ -197,25 +212,47 @@ git diff $BASE..HEAD
 
 > 只在 Step 2 有實際修改檔案時執行。若跳過 Step 2 或無修改，直接進入 Step 4。
 
-列出被 branch-diff-annotator 修改的檔案：
+列出**這次加過 docstring 的檔案**，用 2-4 記下的那幾個。不要用 `git diff --name-only` 找：使用者自己還沒 `git add` 的檔案也會列進來。
+
 ```bash
-git diff --name-only
+git diff --stat "$SNAP" -- <加過 docstring 的檔案>
 ```
 
-詢問：
+詢問（原本就有改動還沒 `git add` 的檔案，在後面註明）：
 
 ```
-以上 N 個檔案已加入 docstring 但尚未 staged。
-是否將這些修改納入本次 commit？(y/n)
+以下 N 個檔案已加入 docstring，但尚未 staged：
+
+- path/to/File.kt
+- path/to/Service.kt（原本就有你還沒 git add 的改動，會一起納入）
+
+是否將這些檔案納入本次 commit？(y/n)
 （若選 n，這些 docstring 修改將保留在工作目錄，之後可以手動 git add）
 ```
 
 若選 `y`：
 ```bash
-git add <列出的修改檔案路徑>
+git add <加過 docstring 的檔案>
 ```
 
-⚠️ 要取消已經 `git add` 的 docstring 修改，用 `git restore --staged --worktree <files>` 還原到 HEAD（`git checkout -- <files>` 只會還原成剛 staged 的那一版）。這些檔案裡原本就沒 commit 的改動也會一起消失，所以先列出 `git diff HEAD -- <files>`、使用者確認後才執行。
+#### 還原這次加的 docstring
+
+使用者想取消、或流程中途終止後不要這些 docstring 時，回到 2-4 記下的內容。先列出會消失的部分：
+
+```bash
+git diff "$SNAP" -- <加過 docstring 的檔案>
+```
+
+除了 docstring，記下之後才對這些檔案做的其他改動也會一起消失。使用者看過、確認後才執行：
+
+```bash
+git restore --staged -- <加過 docstring 的檔案>  # docstring 已經 git add 過才執行這一行
+git restore --source="$SNAP" --worktree -- <加過 docstring 的檔案>
+```
+
+使用者原本還沒 commit 的改動會留在工作目錄；執行過第一行的檔案會變成還沒 `git add`。
+
+⚠️ 不要用 `git checkout -- <files>` 或 `git restore --staged --worktree <files>`：使用者自己還沒 commit 的程式碼會一起消失，而且救不回來。找不到 `$SNAP` 時（例如換了一個對話），用 Edit 只移除這次加的 docstring。
 
 ---
 
@@ -302,7 +339,8 @@ python3 "$COMMIT_SKILL_DIR/scripts/build_commit_bundle.py"
 
 **6-1. 確認 staged 範圍**
 
-若 staged 為空但有 unstaged，詢問是否 stage（用 `(y/n)` 格式）。
+- 若 staged 為空但有 unstaged，詢問是否 stage（用 `(y/n)` 格式）。
+- 若已經有 staged，但還有其他改動沒有 `git add`：列出那些檔案，說明不會進這次 commit，詢問要不要一起 stage（用 `(y/n)` 格式）。
 
 **6-2. 產生 3 個候選 commit message**
 
@@ -421,7 +459,7 @@ Commit 成功後詢問是否產出。若 `$ARGUMENTS` 含 `skip-pr-draft`，跳�
 | python3 不可用 | 提醒安裝 python3；branch-diff-code-review 改以人工逐檔 review |
 | `branch_base.py` 或 `build_review_bundle.py` 不存在 | 提示可能是 Skill 未正確安裝；改以 `git diff $BASE..HEAD` 直接 review |
 | `build_commit_bundle.py` 不存在 | 改以 `git diff --staged` 直接產生 commit message |
-| 中途終止後工作樹有 docstring 修改 | 提醒使用者：`git diff --name-only` 查看修改檔案；還沒 `git add` 的用 `git checkout -- <files>` 還原，已經 `git add` 的照 Step 3 的還原方式 |
+| 中途終止後工作樹有 docstring 修改 | 列出這次加過 docstring 的檔案，問使用者要留著還是還原；要還原時照 Step 3 的「還原這次加的 docstring」，不要用 `git checkout -- <files>` |
 | Branch 為 main/master | 終止並警告：請先建立 feature branch |
 | `branch-diff-pr-description` 未安裝（內建模板讀不到） | 專案有 PR 模板則直接沿用；否則以最小骨架產出（`## Summary` / `## Changes` / `## Testing`），並告知草稿結構為簡化版 |
 
