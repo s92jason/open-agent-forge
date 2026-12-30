@@ -121,7 +121,7 @@ python3 "$SKILL_DIR/scripts/pr_review.py" prepare <PR 編號或網址> [--base <
    用 Read 讀 chunk 時，最左邊還會多一欄 Read 自己的行號——那不是 diff 的行號，不要填它。
 5. **第 2 輪以後**（`round` > 1）：先讀 `paths.previous_analysis`。
    - 沿用上一輪的分組方式與組名，除非變更的結構真的不同了。
-   - 上一輪的意見若已被這一輪的 commit 解決，就不要再列；仍然存在的保留**同一個 id**；新的意見用沒用過的 id。
+   - 上一輪的意見若已被這一輪的 commit 解決，就不要再列；仍然存在的保留**同一個 id 與標題**（照抄，頁面靠它認出處理過的）；新的意見用沒用過的 id。
    - 審查的力氣放在 `round_changes` 裡 changed 與 new 的檔案，但輸出仍要涵蓋全部檔案。
      `pr.md` 的檔案清單會寫出每個檔案「本輪改了第幾行」（新檔的行號），先看那幾行；頁面上也會把這些行標出來。
 6. **`pr.md` 裡的兩份清單**（有才會出現）：
@@ -371,7 +371,7 @@ python3 "$SKILL_DIR/scripts/pr_review.py" schedule --runner codex --model defaul
 | 位置 | 內容 | 可以刪嗎 |
 |---|---|---|
 | `<repo>/.ai-artifacts/pr-review/<來源>/pr-<N>/` | worktree、review chunks、`diff.json`、既有留言的快照、清理用的時間（`usage.json`：最後使用、準備、知道已經關閉的時間）。`<來源>` 是 repo 名稱加一段識別碼，同一個專案的每個來源各一個資料夾 | 可以，下次 `prepare` 會重建；也會照「暫存與自動清理」的規則自動清 |
-| `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/<project-key>/pr-<N>/` | 各輪的 head commit、檔案簽章、驗證過的分析結果；使用者待送出的留言、忽略的意見、「已看」與從頁面合併的結果（`review.json`）；這個 PR 標成不用再預跑（`prerun.json`）；問 AI 的問答（`ask_ai.json`）與每一串第一次附上的內容（`ask_ai/`） | **不要刪**，刪了就接不上前一輪，待送出的留言與問答也會不見 |
+| `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/<project-key>/pr-<N>/` | 各輪的 head commit、檔案簽章、驗證過的分析結果；使用者待送出的留言、忽略的意見、「已看」、從頁面合併的結果，以及還不確定 Gitea 有沒有收下的那幾次送出（`review.json`）；這個 PR 標成不用再預跑（`prerun.json`）；問 AI 的問答（`ask_ai.json`）與每一串第一次附上的內容（`ask_ai/`） | **不要刪**，刪了就接不上前一輪，待送出的留言與問答也會不見 |
 | `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/<project-key>/merge.json` | 這個來源上次選的合併方式（下一次預設選它） | 可以，下一次改用 repo 設定的預設方式 |
 | `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/projects.json` | 用過 pr-review 的專案資料夾，以及排程預先分析時各自要不要包含、範圍有沒有另外設定、要不要建立完整檔案 | 可以；清單會從下一次 review 重新累積，但關掉的設定、專案自己的範圍與「不建立完整檔案」會不見 |
 | `${XDG_DATA_HOME:-~/.local/share}/claude-forge/pr-review/ai.json` | 問 AI 連接了哪幾家（網址、模型、內容上限，不含 token），以及每個專案選了哪一家；見「問 AI 的設定」 | 可以，要重新連接、重新選；鑰匙圈裡的 token 不會跟著刪 |
@@ -473,11 +473,15 @@ token 以 Gitea 的網址為 key 存放，只會送到來源（scheme、主機�
 - **任何指令的輸出有 `report_url`**（review 服務起不來、或 pr-review 的程式本身出錯，`cause` 是 `crash`）：照 `error` 說明之外，
   多一句「這看起來是 pr-review 的問題，可以打開這個連結回報」並附上連結，連同 `report_note` 那一句。一般的失敗（例如要 `--base`、讀不到 PR）沒有這個欄位，不用提回報。
 - 命令列的連結會帶上：pr-review 的版本、作業系統與 Python 的版本、最近一次的錯誤訊息、回報編號。錯誤訊息裡的網址（整條）、主機、owner／repo、
-  家目錄、網路資料夾、email、IP 換成代稱，看起來像內部名稱的（公開網站的網址、最近 review 過的 PR 的分支、檔名、標題的詞、人名）也換掉，憑證已經遮掉。
+  家目錄、網路資料夾、email、IP 換成代稱，看起來像內部名稱的（公開網站的網址、出錯那個 PR 與最近 review 過的 PR 的分支、檔名、標題的詞、人名）也換掉，憑證已經遮掉。
   **遮不到**的（工單編號、駝峰式的名稱、內部用語…，見 `references/review-page.md`）請他送出前在表單上看過。**你不替他送出，也不要用瀏覽器或 API 去開 issue**。
 - 使用者問「我回報的問題修好了沒」：請他打開「回報 bug」看「我的回報」（每一則的進度、要不要更新、要不要補充資訊）；要補充資訊時也在那裡寫回覆，預覽過公開的內容之後送出（登入的人直接送出，沒登入的複製到 GitHub 上貼上）。不要自己去查 GitHub。
 - 回報送到哪個 repo、這個 skill 的標籤（`skill:pr-review`）、表單欄位、必填的欄位、等級的說明寫在 `references/feedback.json`
   （和公開庫的表單、自動修的設定由 repo 的測試檢查一致）。
+
+## 送出之後說「還不確定」
+送出 review、回覆、回報之後沒等到回應時，頁面會寫「還不確定有沒有送出去」，自己繼續確認，確認完之前不能再送。
+請使用者等一下或按「再確認一次」（關掉視窗、重新整理都接得下去）；**不要請他重送，也不要用 API 或指令替他送**，那樣可能變成兩份。
 
 ## 目前的範圍
 頁面上可以做的：忽略或採用 AI 的意見、在任何一行或針對整個 PR 寫留言、回覆既有的留言、一次送出成一份 review

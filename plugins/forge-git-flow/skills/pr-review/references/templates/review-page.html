@@ -373,7 +373,7 @@ details.old-comments > summary { cursor: pointer; font-size: 13px; color: var(--
 .report-entry[aria-expanded="true"] { background: var(--surface); box-shadow: inset 0 0 0 1px var(--accent); color: var(--accent); }
 .report-mark { position: absolute; top: 1px; right: 0; display: flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 3px; border: 2px solid var(--bg); border-radius: 9px; font-size: 11px; font-weight: 700; line-height: 14px; }
 .report-mark[hidden] { display: none; }
-.report-mark.need { background: var(--rp-mark); color: var(--rp-mark-on); }
+.report-mark.need, .report-mark.check { background: var(--rp-mark); color: var(--rp-mark-on); }
 .report-mark.done { width: 18px; padding: 0; background: var(--rp-mark-ok); color: var(--rp-mark-on); }
 .report-tip { position: absolute; right: 0; bottom: 42px; z-index: 16; visibility: hidden; padding: 6px 10px; border-radius: 6px; background: var(--text); color: var(--surface); font-size: 13px; font-weight: 500; line-height: 1.4; white-space: nowrap; pointer-events: none; }
 .report-spot:hover .report-tip, .report-entry:focus-visible + .report-tip { visibility: visible; }
@@ -572,6 +572,7 @@ dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 48px); 
 dialog[open] { display: flex; flex-direction: column; }
 dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
 .dialog-body { display: flex; flex-direction: column; gap: 16px; padding: 24px 24px 4px; overflow: auto; }
+.told { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 10px 0; }
 dialog h2 { margin: 0; font-size: 20px; font-weight: 600; }
 dialog .lead { margin: 0; color: var(--text-2); }
 .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -591,6 +592,7 @@ dialog .lead { margin: 0; color: var(--text-2); }
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; align-items: baseline; margin: 0; padding: 12px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .facts dt { font-size: 13px; font-weight: 600; color: var(--muted); }
 .facts dd { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; }
+.facts dd .error { color: var(--p0); }
 .merge-box .facts { padding: 0; border: 0; }
 .dialog-head { display: flex; flex-direction: column; gap: 4px; }
 .dialog-head .note { margin: 0; font-size: 13px; color: var(--muted); }
@@ -947,6 +949,15 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     return svg;
   }
 
+  // 視窗的 Esc：leave 決定要不要關。按鍵的當下就要擋：Chrome 連按第二次 Esc 時不發 cancel，直接關掉視窗
+  function onEscape(dialog, leave) {
+    dialog.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'Escape' || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229) return;
+      ev.preventDefault();
+      if (!ev.repeat) leave();
+    });
+    dialog.addEventListener('cancel', function (ev) { if (ev.target === dialog) { ev.preventDefault(); leave(); } });
+  }
   function richText(text) {
     var frag = document.createDocumentFragment();
     String(text || '').split(/```[\w-]*\n?([\s\S]*?)```/).forEach(function (part, index) {
@@ -991,17 +1002,16 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
   // 由本機的 review 服務開啟時 data.live 才有值：既有留言、草稿、忽略的意見、連線狀態。
   // 直接開啟 HTML 檔時 live 是 null，頁面維持唯讀。
   var live = data.live || null;
-  var draftsByPath = {}, commentsByPath = {}, draftByFinding = {}, commentById = {};
+  var draftsByPath = {}, commentsByPath = {}, commentById = {};
   // 問 AI 的每一串依顯示的位置分開：某一行（aiByPath）、那一行已經改了（aiFileLevel）、某一則意見（aiByFinding）、
   // 整個 PR 或已經不在這一輪的（aiGeneral，放在「問 AI」區塊）
   // aiWholeFile：問整個檔案的（放在那個檔案的最上面）
   var aiByPath = {}, aiFileLevel = {}, aiByFinding = {}, aiGeneral = [], aiById = {}, aiWholeFile = {};
   function indexLive() {
-    draftsByPath = {}; commentsByPath = {}; draftByFinding = {}; commentById = {};
+    draftsByPath = {}; commentsByPath = {}; commentById = {};
     aiByPath = {}; aiFileLevel = {}; aiByFinding = {}; aiGeneral = []; aiById = {}; aiWholeFile = {};
     if (!live) return;
     live.drafts.forEach(function (draft) {
-      if (draft.finding) draftByFinding[draft.finding] = draft;
       if (draft.line != null) (draftsByPath[draft.path] = draftsByPath[draft.path] || []).push(draft);
     });
     live.comments.forEach(function (comment) {
@@ -1393,16 +1403,57 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       var bad = !!((report.failed && report.failed.length) || (report.errors && report.errors.length));
       return { text: report.summary || (bad ? '暫存清理沒有完成。' : '沒有要清的。'), bad: bad };
     }
+    // ---- 向本機服務做一件事的結果（需求來源：2026-12-30，同一個判斷只寫一份）----
+    // 送出的東西（公開的回報、回覆、送到 Gitea 的 review）收不回來，所以結果只有三種：sent 送出了、not_sent 確定沒有送出、
+    // unsure 不確定。服務那一側的規則在 pr_outcome.py，每一個回答都寫著 outcome。說得出根據才能說「沒有送出」：
+    // 沒有這一欄的（沒收到回應、服務自己出錯）不知道做了沒有，一律是不確定。
+    function sendOutcome(res) {
+      if (res && res.ok) return 'sent';
+      return res && res.outcome === 'not_sent' ? 'not_sent' : 'unsure';
+    }
+    // 四條送出的路（直接送出、到表單送出、回覆、送出 review）的回應都經過這裡，變成畫面要用的：outcome；problem 沒有送出的原因
+    // （不確定時一律是 unsure）；message 要寫的字；again 要不要自己再問一次。times 已經問了幾次，most 最多問幾次，site 送到哪裡。
+    // settling：連得到、只是還沒列出來，服務最多一分鐘會給結果，所以不算次數；wait：服務說要等很久才能再問，不自己問
+    function sendResult(res, times, most, site) {
+      var outcome = sendOutcome(res), r = res || {};
+      if (outcome !== 'unsure') return { outcome: outcome, problem: outcome === 'sent' ? '' : r.problem || '', message: r.message || '', again: false };
+      var asked = r.outcome === 'unsure';  // 服務回答了「不確定」；不然就是沒收到回答，或服務自己出錯
+      var again = !!r.settling || (!r.wait && times < most);
+      var message = asked && (again || r.wait) ? r.message
+        : asked ? '還是連不到 ' + site + '，不確定有沒有送出去。連上之後再確認一次。'
+        : (r.unreachable ? '沒有等到本機 review 服務的回應' : '本機的 review 服務出錯了')
+          + (again ? '，正在確認有沒有送出去。' : '，不確定有沒有送出去。請回到對話，重新開啟 review 頁面，會接著確認。');
+      return { outcome: outcome, problem: 'unsure', message: message, again: again };
+    }
+    // 送出以外的事沒有成功時怎麼說。did 是在做什麼：read 只是讀，什麼都沒有改；save 存剛寫的字；act 按了一個會改到東西的按鈕。
+    // 服務有回答就照它說的（沒寫就用 fallback）；沒收到回答時，會改到東西的不能說成「沒有做到」
+    function failText(res, did, fallback) {
+      if (res && !res.unreachable) return res.message || fallback;
+      return '連不上本機的 review 服務' + { read: '。', save: '。你剛寫的字還在畫面上，可能還沒有存起來。', act: '，剛才按的不確定有沒有做到。' }[did]
+        + '請回到對話，重新開啟 review 頁面。';
+    }
+    // 存檔沒有等到回應，之後發現草稿的版本號往前了：是那一次其實存進去了（true），還是別的分頁改的？
+    // 當成別的分頁改的話，接著打的字會被換掉。lost 是沒等到回應的那一次 { base, fields, attach_error, shots, file }
+    function savedAlready(draft, lost) {
+      if (!lost || !draft || draft.version !== lost.base + 1) return false;
+      var fields = lost.fields || {}, held = draft.fields || {};
+      if (Object.keys(fields).some(function (key) { return (held[key] || '') !== fields[key]; })) return false;
+      if ('attach_error' in lost && !!draft.attach_error !== !!lost.attach_error) return false;
+      if ('shots' in lost && (draft.shots || 0) !== lost.shots) return false;
+      return !('file' in lost) || (lost.file ? !!draft.file && draft.file.name === lost.file.name : !draft.file);
+    }
     // ---- 回報 bug（規格 2026-12-23：docs/forge-git-flow/pr-review-feedback-ui-3/handoff.md）----
-    // 入口的提醒（§3）。counts 是服務給的 { needs, shots, results: { fixed, closed } }：needs 維護者問了、還沒回覆的幾則；
-    // shots 文字送出了、截圖還沒貼的幾則。這兩種處理完才消失，顯示數字；已修好的打勾，看過就消失。同時有就顯示數字。
+    // 入口的提醒（§3）。counts 是服務給的 { needs, shots, pending, results: { fixed, closed } }：needs 維護者問了、還沒回覆的幾則；
+    // shots 文字送出了、截圖還沒貼的幾則。這兩種處理完才消失，顯示數字；pending 還不確定有沒有送出去的幾則，確認完就消失；
+    // 已修好的打勾，看過就消失。同時有就顯示數字。
     // text 是標記的意思（窄視窗與側欄標題旁邊直接寫出來），tip 是說明與 aria-label 用的同一串字
     function entryMark(counts) {
       var c = counts || {}, needs = c.needs || 0, shots = c.shots || 0, fixed = (c.results || {}).fixed || 0;
       var waiting = needs + shots;
-      var text = waiting ? waiting + (needs && shots ? ' 則等你處理' : needs ? ' 則等你回覆' : ' 則還差截圖') : fixed ? fixed + ' 則已修好' : '';
-      return { kind: waiting ? 'need' : fixed ? 'done' : '', count: waiting > 9 ? '9+' : waiting ? String(waiting) : '',
-               text: text, tip: '回報 bug' + (text ? '：' + text : '') };
+      var text = [waiting ? waiting + (needs && shots ? ' 則等你處理' : needs ? ' 則等你回覆' : ' 則還差截圖') : '',
+                  c.pending ? c.pending + ' 則還不確定有沒有送出去' : ''].filter(Boolean).join('，') || (fixed ? fixed + ' 則已修好' : '');
+      return { kind: waiting ? 'need' : c.pending ? 'check' : fixed ? 'done' : '',
+               count: waiting > 9 ? '9+' : waiting ? String(waiting) : c.pending ? '?' : '', text: text, tip: '回報 bug' + (text ? '：' + text : '') };
     }
     // 按入口時先開哪一頁：有提醒的開「我的回報」，其他時候開「回報 bug」
     function firstTab(counts) { return entryMark(counts).kind ? 'mine' : 'write'; }
@@ -1433,6 +1484,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       if (row.key === 'needs_info') return made('已回覆', 'idle', '回覆送出了，等下一步的結果。');
       var ago = agoText(row.since, now);
       switch (row.key) {
+        case 'pending': return made('確認中', 'idle', '還不確定有沒有送出去，正在確認。');
         case 'sent': return made('已送出', 'idle', '幾分鐘內會開始處理。');
         case 'received': return made('已收到', 'wait', '等維護者看過，才會開始修。');
         case 'running': return made('修正中', 'run', ago ? ago + '開始修。' : '正在自動修正。');
@@ -1446,10 +1498,10 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         default: return made('查不到進度', 'idle', '暫時查不到這一則的進度。');
       }
     }
-    // 清單的順序：等你處理的最上面，再來進行中的，結束的在最後；同一組照原本的順序（新的在前）
+    // 清單的順序：還不確定有沒有送出去的與等你處理的最上面，再來進行中的，結束的在最後；同一組照原本的順序（新的在前）
     function reportOrder(rows) {
       function rank(row) {
-        if ((row.key === 'needs_info' && !row.replied_at) || row.shots > 0) return 0;
+        if (row.key === 'pending' || (row.key === 'needs_info' && !row.replied_at) || row.shots > 0) return 0;
         return row.key === 'fixed' || row.key === 'closed' ? 2 : 1;
       }
       return (rows || []).map(function (row, index) { return { row: row, rank: rank(row), index: index }; })
@@ -1458,7 +1510,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     // 一則的時間線：你寫的、機器人問的有頭像與內文，其他的步驟只有一個小圓點。現在這一步一定在裡面
     function itemSteps(row, question) {
       var steps = (row.timeline || []).slice(), last = steps[steps.length - 1];
-      if (row.key !== 'sent' && row.key !== 'not_found' && row.key !== 'unknown' && (!last || last.key !== row.key)) {
+      if (['sent', 'pending', 'not_found', 'unknown'].indexOf(row.key) < 0 && (!last || last.key !== row.key)) {
         steps.push({ key: row.key, at: row.since || null, version: row.version });
       }
       var out = steps.map(function (step) {
@@ -1520,9 +1572,10 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
                blocked: ['limited', 'forbidden', 'daily', 'other_account'].indexOf(problem) >= 0 };
     }
     // 還不確定有沒有送出去時哪些按鈕不能按：公開送出一律不能；會改到內容的（返回、換代稱）在頁面還會自己再查時也不能，
-    // 查不下去了（連不到）就放開，不把使用者卡在這一頁
-    function unsureLocks(problem, again) {
-      return { send: problem === 'unsure', edit: problem === 'unsure' && !!again };
+    // 查不下去了（連不到）就放開，不把使用者卡在這一頁。made 是 sendResult 的結果（沒有就是都沒在等）
+    function unsureLocks(made) {
+      var unsure = !!made && made.outcome === 'unsure';
+      return { send: unsure, edit: unsure && !!made.again };
     }
     // 預覽的那一份正在送（busy）、還不確定有沒有送到（unsure），或都不是。這一步重畫之後照它把訊息與鎖放回去
     function flightState(flight, previewId) {
@@ -1532,19 +1585,16 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     // 正在送、或會自己再查：這一份還不能回去改
     function flightHolds(flight, previewId) {
       var now = flightState(flight, previewId);
-      return now === 'busy' || (now === 'unsure' && unsureLocks(flight.res.problem, flight.again).edit);
+      return now === 'busy' || (now === 'unsure' && unsureLocks(flight.made).edit);
+    }
+    // 結果回來時，他已經在寫別的了：三種結果都要說，說成「沒有送出」的話他會再送一次。name 是那一則的標題
+    // what 是那一則的什麼（回報本身不用寫）
+    function lateWords(name, made, what) {
+      var said = { sent: '已經送出了。', not_sent: made.message || '沒有送出去。', unsure: '還不確定有沒有送出去，會繼續確認。' }[made.outcome];
+      return { text: '「' + name + '」' + (what || '') + (made.outcome === 'not_sent' ? '：' : '') + said, kind: made.outcome === 'not_sent' ? 'bad' : 'note' };
     }
     // 有結果時可不可以移動焦點：焦點就在那一塊裡（here）可以；掉到頁面上（none）只有剛按下去的那一次可以；在別的地方不行
     function mayMoveFocus(where, first) { return where === 'here' || (where === 'none' && !!first); }
-    // 沒等到回應之後要不要自動再查一次；查了幾次還是不知道，就不能再寫「正在確認」。
-    // settling：連得到、只是還沒列出來。服務最多一分鐘會給結果，所以不算次數
-    function checkPlan(res, times, most) {
-      if (res.problem !== 'unsure') return { again: false, message: res.message };
-      if (res.settling) return { again: true, message: res.message };
-      if (res.wait) return { again: false, message: res.message };
-      if (times < most) return { again: true, message: res.message };
-      return { again: false, message: '還是連不到 GitHub，不確定有沒有送出去。連上之後再確認一次。' };
-    }
     // 登入頁：沒有登入成功的說明與下一步。換帳號時原本的登入還在，要說清楚。form：可以改用表單
     // 等他在 GitHub 上完成的那一行。連不上 GitHub 時驗證碼還有效，會繼續試，不用重來
     function loginWaiting(pending) {
@@ -1773,7 +1823,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       splitAliases: splitAliases, foldText: foldText, sizeText: sizeText, createSaver: createSaver, latestOnly: latestOnly,
       refreshFields: refreshFields, escCloses: escCloses, loginView: loginView, loginEnd: loginEnd, loginNote: loginNote,
       newerGithub: newerGithub, canReply: canReply, sendChoice: sendChoice, problemActions: problemActions, unsureLocks: unsureLocks,
-      checkPlan: checkPlan, loginWaiting: loginWaiting, loginProblem: loginProblem, loginActions: loginActions, flightHolds: flightHolds, flightState: flightState, mayMoveFocus: mayMoveFocus,
+      sendOutcome: sendOutcome, sendResult: sendResult, failText: failText, savedAlready: savedAlready, lateWords: lateWords, loginWaiting: loginWaiting, loginProblem: loginProblem, loginActions: loginActions, flightHolds: flightHolds, flightState: flightState, mayMoveFocus: mayMoveFocus,
       secondPress: secondPress, pastesFiles: pastesFiles, sortFiles: sortFiles, shotBox: shotBox, nudgeBox: nudgeBox, shotPlan: shotPlan };
   })();
   /* page-logic:end */
@@ -1786,6 +1836,10 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     return payload;
   }
   function pageIsStale() { return !!live && PageLogic.isStale(shownRound, live.round); }
+  // 頁面範本每次重讀、服務沒有重開（更新 plugin 之後重新整理過）：舊的服務不會說「送出了、沒有送出、不確定」，也不認得編號，
+  // 拿編號去問會變成再送一次。所以收不回來的事先不做，請他換成新的服務；草稿都在檔案裡，不會不見
+  var OLD_SERVICE = '這一頁更新過了，本機的 review 服務還是舊的。請回到對話，重新開啟 review 頁面，再送出。';
+  function serviceIsOld() { return !!live && !Array.isArray(live.unconfirmed); }
   // 問 AI 的流程：逐行讀服務送來的事件（回答邊產生邊送）。回傳一個函式，呼叫它就放棄讀取（服務發現連線斷了會停止那次提問）。
   // onEvent 依序收到 accepted、start、text…、done 或 error、saved，最後一定有一個 { type: 'end' }。
   function streamAsk(payload, onEvent) {
@@ -1832,12 +1886,21 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     });
     return function () { aborted = true; if (controller) controller.abort(); };
   }
-  function decisionFor(finding) {
+  // 編號一樣不一定是同一則意見：約定是仍然存在的沿用編號與標題，但 AI 沒寫編號、或重新分析時會從 f1 重編，變成另一則。
+  // 所以忽略、採用、送出的當下就一起記下標題與是哪一次分析的（aboutFinding），之後標題或分析的時間對得上才算（isAbout）。
+  // 對不上時當成還沒處理：多看一次沒關係，把沒看過的意見說成處理過了就會漏掉
+  function aboutFinding(finding) { return { title: finding.title || '', analyzed_at: data.round.analyzed_at }; }
+  function isAbout(record, finding) { return record.title === (finding.title || '') || record.analyzed_at === data.round.analyzed_at; }
+  // 這一則意見處理了沒有：ignored 忽略、sent 送出、adopted 採用成留言（還沒送出）；空的是還沒處理。意見卡、檔案要不要重畫、送出前的提醒都用這一份
+  function findingState(finding) {
     var decision = live && live.decisions[finding.id];
-    if (!decision) return null;
-    // 同一輪重新分析後編號可能換人用：標題或分析時間對得上才算同一則。
-    return decision.title === finding.title || decision.analyzed_at === data.round.analyzed_at ? decision : null;
+    if (decision && isAbout(decision, finding)) return decision.status;
+    var adopted = live && live.drafts.some(function (draft) { return draft.finding === finding.id && isAbout(draft, finding); });
+    return adopted ? 'adopted' : '';
   }
+  function findingById(id) { return findings.filter(function (item) { return item.id === id; })[0] || null; }
+  // 這一串問的是這一輪的哪一則意見；問的那一則已經不在了（服務說不是 finding）就沒有
+  function threadFinding(thread) { return thread.anchor === 'finding' ? findingById(thread.target.id) : null; }
 
   var STORE_KEY = 'forge-pr-review:' + data.storage_key;
   var viewedMap = {};
@@ -1979,11 +2042,45 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
 
   // 一則 AI 意見。問過它的問答不接在後面（會把公開的討論切成兩段），放在同一個討論串最後面的淡底區（findingThreads）
   function findingCard(finding) {
-    var card = findingItem(finding);
-    if (aiOn && aiOpen['finding:' + finding.id]) {
-      Promise.resolve().then(function () { if (card.isConnected) askAboutFinding(finding, card, true); });
+    var where = finding.anchor === 'line' ? lineLabel(finding)
+      : finding.anchor === 'file' ? (finding.line != null ? lineLabel(finding) + '（不在 diff 內）' : '整個檔案')
+      : (finding.claimed_path ? finding.claimed_path : '整體');
+    var state = findingState(finding);
+    var label = finding.title || finding.body.split('\n')[0];
+    var fid = h('span', { class: 'fid', text: finding.id });
+    // 處理過的意見（忽略、採用、送出）收成一行：內容已經不需要再讀一次。
+    if (state === 'ignored') {
+      return h('div', { class: 'titem finding oneline', id: 'finding-' + finding.id }, [
+        dotted(['已忽略', fid]),
+        h('span', { class: 'what' }, richText(label)),
+        h('button', { class: 'link', text: '復原', on: { click: function (ev) {
+          api('/api/decision', withRound({ id: finding.id, status: 'open' })).then(function (res) { applyResult(res, ev.target); });
+        } } })
+      ]);
     }
-    return card;
+    if (state) {
+      return h('div', { class: 'titem finding oneline', id: 'finding-' + finding.id }, [
+        h('span', { class: 'sev ' + finding.severity, text: sevLabel(finding.severity) }),
+        fid,
+        h('span', { class: 'what' }, richText(label)),
+        h('span', { text: state === 'sent' ? '已送出' : '已採用，在待送出的留言裡' })
+      ]);
+    }
+    var actions = live ? [
+      h('button', { class: 'link strong', text: '採用成留言', on: { click: function (ev) { adoptFinding(finding, ev.target); } } }),
+      aiOn ? h('button', { class: 'link plain', text: '請 AI 再確認', on: { click: function () { askAboutFinding(finding); } } }) : null,
+      h('button', { class: 'link plain', text: '忽略', on: { click: function (ev) {
+        api('/api/decision', withRound(Object.assign({ id: finding.id, status: 'ignored' }, aboutFinding(finding))))
+          .then(function (res) { applyResult(res, ev.target); });
+      } } })
+    ] : null;
+    return h('div', { class: 'titem finding todo ' + finding.severity, id: 'finding-' + finding.id }, [
+      h('div', { class: 'tmeta' }, [h('span', { class: 'sev ' + finding.severity, text: sevLabel(finding.severity) })]
+        .concat(dotted(['AI 意見', fid, where]))),
+      h('div', { class: 'trow' }, [h('div', { class: 'ttitle' }, finding.title ? richText(finding.title) : null), actions]),
+      finding.body ? h('div', { class: 'ttext' }, richText(finding.body)) : null,
+      finding.suggestion ? h('div', { class: 'tsuggest' }, ['建議：', richText(finding.suggestion)]) : null
+    ]);
   }
   function findingThreads(list) {
     if (!aiOn) return [];
@@ -1995,49 +2092,6 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
   function findingsWithAi(list) {
     var threads = findingThreads(list);
     return list.map(findingCard).concat(threads.length ? [aiZoneNode(threads)] : []);
-  }
-  function findingItem(finding) {
-    var where = finding.anchor === 'line' ? lineLabel(finding)
-      : finding.anchor === 'file' ? (finding.line != null ? lineLabel(finding) + '（不在 diff 內）' : '整個檔案')
-      : (finding.claimed_path ? finding.claimed_path : '整體');
-    var decision = decisionFor(finding);
-    var label = finding.title || finding.body.split('\n')[0];
-    var fid = h('span', { class: 'fid', text: finding.id });
-    // 處理過的意見（忽略、採用、送出）收成一行：內容已經不需要再讀一次。
-    if (decision && decision.status === 'ignored') {
-      return h('div', { class: 'titem finding oneline', id: 'finding-' + finding.id }, [
-        dotted(['已忽略', fid]),
-        h('span', { class: 'what' }, richText(label)),
-        h('button', { class: 'link', text: '復原', on: { click: function (ev) {
-          api('/api/decision', withRound({ id: finding.id, status: 'open' })).then(function (res) { applyResult(res, ev.target); });
-        } } })
-      ]);
-    }
-    var state = !live ? '' : decision && decision.status === 'sent' ? '已送出'
-      : draftByFinding[finding.id] ? '已採用，在待送出的留言裡' : '';
-    if (state) {
-      return h('div', { class: 'titem finding oneline', id: 'finding-' + finding.id }, [
-        h('span', { class: 'sev ' + finding.severity, text: sevLabel(finding.severity) }),
-        fid,
-        h('span', { class: 'what' }, richText(label)),
-        h('span', { text: state })
-      ]);
-    }
-    var actions = live ? [
-      h('button', { class: 'link strong', text: '採用成留言', on: { click: function (ev) { adoptFinding(finding, ev.target); } } }),
-      aiOn ? h('button', { class: 'link plain', text: '請 AI 再確認', on: { click: function (ev) { askAboutFinding(finding, ev.target); } } }) : null,
-      h('button', { class: 'link plain', text: '忽略', on: { click: function (ev) {
-        api('/api/decision', withRound({ id: finding.id, status: 'ignored', title: finding.title, analyzed_at: data.round.analyzed_at }))
-          .then(function (res) { applyResult(res, ev.target); });
-      } } })
-    ] : null;
-    return h('div', { class: 'titem finding todo ' + finding.severity, id: 'finding-' + finding.id }, [
-      h('div', { class: 'tmeta' }, [h('span', { class: 'sev ' + finding.severity, text: sevLabel(finding.severity) })]
-        .concat(dotted(['AI 意見', fid, where]))),
-      h('div', { class: 'trow' }, [h('div', { class: 'ttitle' }, finding.title ? richText(finding.title) : null), actions]),
-      finding.body ? h('div', { class: 'ttext' }, richText(finding.body)) : null,
-      finding.suggestion ? h('div', { class: 'tsuggest' }, ['建議：', richText(finding.suggestion)]) : null
-    ]);
   }
   function adoptFinding(finding, button) {
     var file = filesByPath[finding.path];
@@ -2051,7 +2105,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     }
     var text = [finding.title, finding.body, finding.suggestion ? '建議：' + finding.suggestion : '']
       .filter(Boolean).join('\n\n');
-    api('/api/draft', withRound({ path: finding.path || '', side: finding.side, line: line, body: text, finding: finding.id }))
+    api('/api/draft', withRound(withSource({ path: finding.path || '', side: finding.side, line: line, body: text }, Object.assign({ finding: finding.id }, aboutFinding(finding)))))
       .then(function (res) { applyResult(res, button); });
   }
   function whereLabel(item) {
@@ -2069,10 +2123,47 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     ]);
   }
   // 留言的輸入框：新的留言、修改草稿與整體留言共用。⌘／Ctrl + Enter 送出；內容沒有改過時 Esc 取消。
+  // 按了按鈕才存的輸入框：打到一半的字只在這一頁（離開前先問，見 leavesSomething）。
+  // saved 是別的地方已經有的那一份（正在修改的留言、AI 的回答）：和它一樣就不算打到一半。放在 defaultValue，不另外記
+  function keepsTyping(area, saved) {
+    area.setAttribute('data-typing', '');
+    area.defaultValue = saved || '';
+  }
+  function isEdited(area) { return area.value !== area.defaultValue; }
+  function isTyping(area) { return !!area.value.trim() && isEdited(area); }
+  function typingIn(root) { return [].slice.call(root.querySelectorAll('textarea[data-typing]')).filter(isTyping); }
+  // 重畫一塊畫面時，開著的留言框整個搬回去，不重新做一個：字、游標、是哪一串的回覆、正在等的回應都跟著同一個框走。
+  // 需求來源：2026-12-30 的複查。用字重新開一個的話，存好之後收掉的是舊的那一個，畫面上還留著一樣的字，再按一次就多一則。
+  // 要留著的框在外框寫 data-box（是哪一個框），並用 putBack() 說自己放回哪裡。留言框與問 AI 的框都是這一種做法，不另外記字。
+  // 沒有地方放回去的（那一則已經不在了），putBack 回傳「把字搬到別的框」這個動作：等每個框都放回去了才做，
+  // 不然會搬進剛畫出來、馬上要被換掉的那一個
+  function repaint(root, draw) {
+    var focused = document.activeElement;
+    var boxes = [].slice.call(root.querySelectorAll('[data-box]'));
+    var typing = boxes.some(function (box) { return box.contains(focused); });
+    draw(boxes.length > 0);
+    boxes.map(function (box) { return box.putBack(); }).forEach(function (move) { if (move) move(); });
+    if (typing) focused.focus({ preventScroll: true });  // 搬動時瀏覽器會拿掉焦點；游標的位置跟著輸入框，不用另外記
+  }
+  // 某一個框（key 見 boxKey、openAsk）：每一個，包括問題送出了在等 AI（藏起來）的
+  function boxesOf(root, key) {
+    return [].slice.call(root.querySelectorAll('[data-box]')).filter(function (box) { return box.getAttribute('data-box') === key; });
+  }
+  // 開著、而且能打字的那一個。正在存的、在等 AI 的都不算：有結果之後會自己收掉，沒成功會自己留著，字不能搬去別的框
+  function boxAt(root, key) {
+    return boxesOf(root, key).filter(function (box) {
+      var area = box.querySelector('textarea');
+      return !box.hidden && !(area && area.saving);
+    })[0] || null;
+  }
+  // 正在存的框先不動它的字：等有結果了再做；沒有在存就馬上做
+  function whenSaved(area, act) { if (area && area.saving) area.saving.then(act); else act(); }
+  function joinTexts() { return [].slice.call(arguments).filter(function (text) { return text && text.trim(); }).join('\n\n'); }
+  // options.save(字) 送出、回傳服務的回答；options.onSaved：存好之後要收拾的
   function composer(options) {
-    var initialText = options.value || '';
     var area = h('textarea', { rows: String(options.rows || 2), placeholder: options.placeholder || '', 'aria-label': options.label });
-    area.value = initialText;
+    keepsTyping(area, options.saved);
+    area.value = options.value || '';
     // 隨內容長高（修改長的草稿時看得到全部），最高約半個視窗（CSS 的 max-height），再多就捲動
     function fit() {
       if (!area.isConnected) return;
@@ -2083,19 +2174,35 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     area.addEventListener('focus', fit);
     setTimeout(fit, 0);  // 輸入框通常是建好之後才放進頁面，放進去之後才量得到高度
     var message = h('span', { class: 'error' });
-    var busy = false;
+    var save = h('button', { class: 'outline', text: options.submitLabel, on: { click: submit } });
+    // 等的時候整個框都不能動：存好的是按下去那一刻的字，等的時候又補的會變成重疊的另一則；
+    // 框裡的其他按鈕（問 AI、只要第 N 行、取消、不用了）會換掉或收掉輸入框，沒存成功時就看不到原因
+    function lock(on) {
+      area.readOnly = on;
+      save.textContent = on ? '儲存中…' : options.submitLabel;
+      [].slice.call(area.closest('[data-box]').querySelectorAll('button')).forEach(function (button) { if (button !== save) button.disabled = on; });
+    }
     function submit() {
-      if (busy) return;
+      if (area.saving) return;
       if (!area.value.trim()) { area.focus(); return; }
-      busy = true;
       message.textContent = '';
-      options.onSubmit(area.value, function (text, res) { busy = false; message.textContent = text || ''; attachReportThis(message, res); });
+      var sent = area.value;
+      lock(true);
+      area.saving = options.save(sent).then(function (res) {
+        area.saving = null;
+        lock(false);
+        if (!res.ok) { message.textContent = res.message || '沒有儲存'; attachReportThis(message, res); return; }
+        var place = area.closest('section.file, .card') || area;  // onSaved 會把輸入框收掉
+        area.defaultValue = sent;  // 服務有了，不算打到一半
+        options.onSaved();
+        applyResult(res, place);
+      });
     }
     area.addEventListener('keydown', function (ev) {
       // 輸入法選字時的 Enter 與 Esc 是給輸入法的（Safari 確認選字的那一下 isComposing 可能是 false，keyCode 是 229）
       if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); submit(); }
-      else if (ev.key === 'Escape' && options.onCancel && area.value === initialText) { ev.preventDefault(); options.onCancel(); }
+      else if (ev.key === 'Escape' && options.onCancel && !area.saving && !isEdited(area)) { ev.preventDefault(); options.onCancel(); }
     });
     return h('div', { class: 'composer' }, [
       area,
@@ -2104,22 +2211,36 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         message,
         h('span', { class: 'spacer' }),
         options.onCancel ? h('button', { class: 'link plain', text: '取消', on: { click: options.onCancel } }) : null,
-        h('button', { class: 'outline', text: options.submitLabel, on: { click: submit } })
+        save
       ])
     ]);
+  }
+  // 一則留言的字從哪裡來：{ finding 採用的意見（title、analyzed_at 見 aboutFinding）, ai_thread 問 AI 的回答 }，兩個都沒有就是他自己打的。
+  // 不是自己打的，送出時結尾會加上「AI 輔助審查」；字搬到別的框時要跟著帶
+  function sourceName(source) {
+    if (!source.finding) return source.ai_thread ? '由問 AI 的回答改寫' : '';
+    var finding = findingById(source.finding);  // 上一輪採用的：同一個編號現在是另一則，不寫編號
+    return '採用自' + (finding && isAbout(source, finding) ? ' ' + source.finding : '先前分析的意見');
+  }
+  function sourceNote(source, about) { return sourceName(source) + (about || '') + '：改好再加入待送出。送出時結尾會加上「AI 輔助審查」。'; }
+  function withSource(draft, source) {
+    if (source.finding) { draft.finding = source.finding; draft.title = source.title; draft.analyzed_at = source.analyzed_at; }
+    if (source.ai_thread) draft.ai_thread = source.ai_thread;
+    return draft;
   }
   function draftCard(draft) {
     var user = live.connection.user;
     var item = h('div', { class: 'titem draft', id: 'draft-' + draft.id });
+    item.draft = draft;
     function show() {
       item.textContent = '';
+      item.removeAttribute('data-box');
       appendChildren(item, [
         h('div', { class: 'tmeta' }, dotted([
           h('b', { text: user ? user + '（你）' : '你' }),
           h('b', { text: '待送出' }),
           draft.reply_to != null && commentById[draft.reply_to] ? '回覆 ' + (commentById[draft.reply_to].user || '這則留言') : null,
-          draft.finding ? '採用自 ' + draft.finding + '，送出時結尾會加上「AI 輔助審查」' : null,
-          draft.ai_thread ? '由問 AI 的回答改寫，送出時結尾會加上「AI 輔助審查」' : null,
+          sourceName(draft) ? sourceName(draft) + '，送出時結尾會加上「AI 輔助審查」' : null,
           draft.valid ? null : '這一行已經不在目前的 diff 裡，送出時會略過這則'
         ]).concat([
           h('span', { class: 'spacer' }),
@@ -2133,19 +2254,33 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     }
     function edit() {
       var box = composer({
-        label: '留言內容', value: draft.body, verb: '儲存', submitLabel: '儲存', onCancel: show,
-        onSubmit: function (text, fail) {
-          api('/api/draft', { id: draft.id, body: text }).then(function (res) {
-            if (res.ok) applyResult(res, item); else fail(res.message || '沒有儲存', res);
-          });
-        }
+        label: '留言內容', value: draft.body, saved: draft.body, verb: '儲存', submitLabel: '儲存', onCancel: show, onSaved: show,
+        save: function (text) { return api('/api/draft', { id: draft.id, body: text }); }
       });
       item.textContent = '';
+      item.setAttribute('data-box', 'draft:' + draft.id);
       item.append(box);
       box.querySelector('textarea').focus();
     }
+    item.putBack = function () {
+      var area = item.querySelector('textarea'), edited = isEdited(area);
+      var drawn = document.getElementById(item.id);
+      if (!drawn) return function () { whenSaved(area, function () { if (isTyping(area)) keepTyped(draft, area.value); }); };
+      draft = item.draft = drawn.draft;  // 別的分頁可能改過
+      area.defaultValue = draft.body;
+      if (!edited) area.value = draft.body;  // 整段刪掉準備重寫的也算動過，不填回來
+      drawn.replaceWith(item);
+    };
     show();
     return item;
+  }
+  // 正在修改的那一則已經送出或刪掉了：打到一半的字換到同一行的新輸入框；沒有那一行、或那一行已經改了的，接在「我要留的話」的框裡
+  function keepTyped(draft, text) {
+    var view = fileViews[draft.path], side = draft.side || 'new';
+    var row = view && draft.line != null && draft.valid ? view.section.querySelector(rowSelector(side, draft.line)) : null;
+    if (!row) { typeOverall(text, { source: draft, path: draft.path, edited: true }); return; }
+    openEditor(row, draft.path, side, draft.line, commentById[draft.reply_to] || null,
+      { carry: text, quiet: true, source: draft, note: '原本的那一則已經送出或刪掉了。下面是你改到一半、還沒有儲存的字。' });
   }
   function commentCard(comment) {
     // 「已解決」是整串的狀態（Gitea 記在那一串的第一則上），寫在第一則；整串的文字都變淡
@@ -2208,32 +2343,44 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     return item.childNodes.length ? item : null;
   }
   // 在某一行寫留言或問 AI。點行號時兩個都能選（上方的切換）；回覆既有的留言、把 AI 的回答轉成留言時只有留言。
-  // options.value：輸入框先帶入的文字；options.aiThread：這則留言由哪一串問 AI 的回答改寫（送出時加上「AI 輔助審查」）
-  // options.range：按住 Shift 選的一段 { line, end_line }（row 是最後一行，問答掛在那裡）；options.carry：先帶入的字
+  // options.value：輸入框先帶入的文字；options.source：字從哪裡來（見 sourceName）
+  // options.range：按住 Shift 選的一段 { line, end_line }（row 是最後一行，問答掛在那裡）；options.carry：他打的、從別的框帶過來的字
+  // options.note：寫在框上面的說明；options.quiet：不搶焦點
   function openEditor(row, path, side, line, replyTo, options) {
     options = options || {};
     var range = options.range && options.range.end_line > options.range.line ? options.range : null;
-    // 這一行下面已經有討論串時，輸入框接在同一串的最後面；沒有的話才新開一串。
-    var next = row.nextSibling;
-    var threadRow = next && next.classList && next.classList.contains('note-row') ? next : null;
-    // 只找點行號開的那一個輸入框（追問、「請 AI 再確認」的輸入框也在同一列，不能被當成它）
-    var open = threadRow && threadRow.querySelector('.titem.new[data-line-box] textarea');
-    if (open && !options.value && !range) { open.focus(); return; }
+    var carry = options.carry || '', quiet = options.quiet, source = options.source || {};
+    var key = boxKey(side, line, replyTo, source);
+    var open = noteRowOf(row) && boxAt(noteRowOf(row), key);
+    var typing = open && open.querySelector('textarea');
+    // 同一個框已經開著，也沒有新的東西要放進去
+    if (open && !range && !carry && (!options.value || typing.defaultValue === options.value)) { if (typing) typing.focus(); return typing; }
     if (open) {
-      var openItem = open.closest('.titem.new');
-      if (range && !options.carry) options.carry = open.value;
-      if (openItem.clearRange) openItem.clearRange();
-      openItem.remove();
+      // 改選一段、同一串有了新的回答、改到一半的字要搬過來：打到一半的字跟著過去，放在前面
+      if (typing && isTyping(typing)) carry = joinTexts(typing.value, carry, options.value);
+      open.closeBox();
     }
-    var created = !threadRow;
-    if (created) {
-      threadRow = h('tr', { class: 'note-row' }, h('td', { colspan: '3' }, h('div', { class: 'thread' })));
-      row.after(threadRow);
+    var item = h('div', { class: 'titem new', 'data-box': key });
+    var threadRow, threadEl;
+    // 放進那一行下面的討論裡，接在最後面（問 AI 的淡底區之前）；還沒有討論時新開一列。重畫之後也用這個放回去
+    function place(at) {
+      row = at;
+      threadRow = noteRowOf(row);
+      if (!threadRow) {
+        // 這一輪沒動、可以收起來的那一段（rest）裡的，跟著那一行一起收、一起展開
+        threadRow = h('tr', { class: 'note-row' + (row.classList.contains('rest') ? ' rest' : ''), 'data-made-for': 'box' },
+          h('td', { colspan: '3' }, h('div', { class: 'thread' })));
+        row.after(threadRow);
+      } else if (threadRow.classList.contains('only-notes')) {
+        // 只有導讀的那一列在「隱藏導讀註解」時整列不顯示；要寫留言時先讓它出現
+        threadRow.classList.remove('only-notes');
+        threadRow.setAttribute('data-made-for', 'notes');
+      }
+      threadEl = threadRow.querySelector('.thread');
+      var zone = aiZoneIn(threadEl, false);
+      if (zone) threadEl.insertBefore(item, zone); else threadEl.append(item);
+      markRange(true);
     }
-    // 只有導讀的那一列在「隱藏導讀註解」時整列不顯示；要寫留言時先讓它出現。
-    var onlyNotes = threadRow.classList.contains('only-notes');
-    threadRow.classList.remove('only-notes');
-    var item = h('div', { class: 'titem new', 'data-line-box': side + ':' + line });
     // 選的那一段在 diff 上標出來；問出去、取消或改回一行時拿掉
     var marked = [];
     function markRange(on) {
@@ -2248,26 +2395,28 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     }
     function close() {
       markRange(false);
-      if (created && !threadRow.querySelector('.ai-thread')) { threadRow.remove(); return; }
       item.remove();
-      if (onlyNotes) threadRow.classList.add('only-notes');
+      if (threadRow.querySelector('.titem.new, .ai-thread')) return;  // 同一行還有別的框、剛問的問答
+      var madeFor = threadRow.getAttribute('data-made-for');
+      if (madeFor === 'box') threadRow.remove();
+      else if (madeFor === 'notes') threadRow.classList.add('only-notes');
     }
     item.closeBox = close;
-    item.clearRange = function () { markRange(false); };
+    item.putBack = function () {
+      place(fileViews[path].section.querySelector(rowSelector(side, line)));  // 這一頁的 diff 不會變，那一行一定在
+      if (item.putAsked) item.putAsked();
+    };
     var who = replyTo ? (replyTo.user || '這則留言') : '';
-    var canAsk = aiOn && !replyTo && !options.value;
+    var canAsk = aiOn && !replyTo && !sourceName(source);
     var mode = options.mode === 'ask' && canAsk ? 'ask' : 'comment';
     function commentBox(carry) {
       return composer({
         label: replyTo ? '回覆 ' + who : '新的留言', placeholder: replyTo ? '回覆 ' + who + '…' : '寫下你的留言…',
-        value: carry || options.value, rows: options.value ? 8 : 2, verb: '加入', submitLabel: '加入待送出', onCancel: close,
-        onSubmit: function (text, fail) {
-          var draft = { path: path, side: side, line: line, body: text };
+        value: carry || options.value, saved: options.value, rows: options.value ? 8 : 2, verb: '加入', submitLabel: '加入待送出', onCancel: close, onSaved: close,
+        save: function (text) {
+          var draft = withSource({ path: path, side: side, line: line, body: text }, source);
           if (replyTo) draft.reply_to = replyTo.id;
-          if (options.aiThread) draft.ai_thread = options.aiThread;
-          api('/api/draft', withRound(draft)).then(function (res) {
-            if (res.ok) applyResult(res, row); else fail(res.message || '沒有儲存', res);
-          });
+          return api('/api/draft', withRound(draft));
         }
       });
     }
@@ -2275,7 +2424,6 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     function show(carry) {
       item.textContent = '';
       item.className = 'titem new' + (mode === 'ask' ? ' ai' : '');
-      item.setAttribute('data-for', mode === 'ask' ? 'line:' + path + ':' + side + ':' + (range ? range.line : line) : '');
       if (canAsk) {
         item.append(modeSwitch(mode, function (picked) {
           var area = item.querySelector('textarea');
@@ -2298,27 +2446,34 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       } else if (canAsk) {
         item.append(h('p', { class: 'draft-note', text: '按住 Shift 再點另一個行號，可以問 AI 一段。' }));
       }
-      if (options.aiThread) {
-        item.append(h('div', { class: 'tmeta', text: '由問 AI 的回答改寫：改好再加入待送出。送出時結尾會加上「AI 輔助審查」。' }));
-      }
+      if (options.note) item.append(h('p', { class: 'draft-note', text: options.note }));
+      if (sourceName(source)) item.append(h('div', { class: 'tmeta', text: sourceNote(source) }));
       item.append(mode === 'ask'
-        ? askBox({ target: { kind: 'lines', path: path, side: side, line: range ? range.line : line, end_line: line }, host: item, question: carry,
+        ? askBox({ target: { kind: 'lines', path: path, side: side, line: range ? range.line : line, end_line: line }, host: item, typed: carry,
             onCancel: close, onStarted: function () { markRange(false); },
             place: function (node) { aiZoneIn(threadEl, true).append(node); } })
         : commentBox(carry));
       var area = item.querySelector('textarea');
-      if (area) area.focus();
+      if (area && !quiet) area.focus();
+      quiet = false;
     }
-    var threadEl = threadRow.querySelector('.thread');
-    var zoneEl = aiZoneIn(threadEl, false);
-    if (zoneEl) threadEl.insertBefore(item, zoneEl); else threadEl.append(item);
-    markRange(true);
-    show(options.carry);
+    place(row);
+    show(carry);
+    return item.querySelector('textarea');
   }
-  // diff 裡某一行的那一列（新版那一側是新增或沒變的行，舊版那一側是刪掉的行）
-  function rowSelector(side, line) {
-    return side === 'old' ? 'tr[data-kind="del"][data-old="' + line + '"]' : 'tr[data-kind]:not([data-kind="del"])[data-new="' + line + '"]';
+  // 某一行的一個框是哪一個：在哪一行、回覆哪一串（replyTo 是那一串的第一則；新的留言沒有）、字從哪裡來。同一行可以各開各的：
+  // 字不會跑到別人那一串，自己打的（留言或問 AI）也不會和改寫到一半的 AI 回答混在一起（送出時只有後者標「AI 輔助審查」）
+  function boxKey(side, line, replyTo, source) {
+    var from = source && (source.finding || source.ai_thread);
+    return side + ':' + line + (replyTo ? ':' + replyTo.id : '') + (from ? ':' + from : '');
   }
+  // diff 的一列下面放討論的那一列；沒有就是 null
+  function noteRowOf(row) {
+    var next = row.nextSibling;
+    return next && next.classList && next.classList.contains('note-row') ? next : null;
+  }
+  // diff 裡某一行的那一列：那一側有這個行號的就是。沒變的行兩側都有，Gitea 的分割檢視兩側都能留言
+  function rowSelector(side, line) { return 'tr[data-kind][data-' + side + '="' + line + '"]'; }
   // 點行號之後選要留言還是問 AI
   function modeSwitch(mode, onPick) {
     return h('span', { class: 'seg mode', role: 'group', 'aria-label': '要留言還是問 AI' }, [['comment', '留言'], ['ask', '問 AI']].map(function (pair) {
@@ -2330,8 +2485,6 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
   // 回答只有自己看得到，不會送到 Gitea，也不會自己變成留言。同一行上的問答都放在最後面的一塊淡底區（.ai-zone），
   // 和公開的討論分開。正在回答的那一串記在 aiRunning：頁面因為別的操作重畫時，沿用畫面上的那一個節點，不打斷回答。
   var aiRunning = {};
-  // 開著的追問與「請 AI 再確認」輸入框（'follow:<串>'、'finding:<意見>'）與打到一半的字：頁面重畫後照樣放回去
-  var aiOpen = {}, aiDrafts = {};
   // 用 @ 標記檔案時認得的路徑：這個 PR 改的檔案，加上搜尋時出現過的專案檔案；只寫檔名而專案裡只有一個時，檔名 → 完整路徑。
   // mentionLookup：問題裡像檔案、還不認得的 @ 查過的結果（'pending'／'one'／'many'／'none'），同一個字只查一次。
   // 按住 Shift 選一段時，上一次點的那一行
@@ -2360,13 +2513,6 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     var last = thread.turns[thread.turns.length - 1] || {};
     return [thread.id, thread.anchor, thread.turns.length, last.status || '', (last.answer || '').length, !!aiRunning[thread.id]];
   }
-  function aiKey(target) {
-    target = target || {};
-    if (target.kind === 'finding') return 'finding:' + target.id;
-    if (target.kind === 'lines') return 'line:' + target.path + ':' + target.side + ':' + target.line;
-    if (target.kind === 'file') return 'file:' + target.path;
-    return 'pr';
-  }
   // 淡底區：放在一個討論串（.thread）的最後面。create 為 true 時沒有就新建；withHead 為 false 時不寫「只有你看得到」（整個 PR 的區塊本身就說了）
   function aiZoneIn(container, create, withHead) {
     for (var node = container.lastElementChild; node; node = node.previousElementSibling) {
@@ -2380,20 +2526,16 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
   function aiZoneNode(threads, withHead) {
     return h('div', { class: 'ai-zone' }, [withHead === false ? null : h('div', { class: 'ai-zone-head', text: AI_PRIVATE })].concat(threads.map(aiThreadView)));
   }
-  // 淡底區裡已經沒有問答也沒有開著的輸入框：整塊拿掉
+  // 淡底區裡已經沒有問答也沒有開著的輸入框：整塊拿掉（問整個檔案的，連同檔案最上面的那一塊）
   function dropEmptyZone(zone) {
-    if (zone && zone.classList && zone.classList.contains('ai-zone') && !zone.querySelector('.ai-thread, .titem.new')) zone.remove();
+    if (zone && zone.classList && zone.classList.contains('ai-zone') && !zone.querySelector('.ai-thread, .titem.new')) (zone.closest('.file-ask') || zone).remove();
   }
   // 一串問答（某一行、某一則意見或整個 PR）
   function aiThreadView(thread) {
     var running = aiRunning[thread.id];
     if (running) return running.node;
-    var node = h('div', { class: 'ai-thread', id: 'ai-' + thread.id, 'data-for': aiKey(thread.target) });
+    var node = h('div', { class: 'ai-thread', id: 'ai-' + thread.id });
     fillAiThread(node, thread, true);
-    if (aiOpen['follow:' + thread.id]) {
-      // 畫好、放進頁面之後再接上追問的輸入框（不搶焦點）
-      Promise.resolve().then(function () { if (node.isConnected) followUp(aiById[thread.id] || thread, node, true); });
-    }
     return node;
   }
   // 不在原本位置的（那一行已經改了、這一輪已經沒有了）寫出問的是什麼
@@ -2490,9 +2632,9 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     var item = h('div', { class: 'titem actions' });
     var last = thread.turns[thread.turns.length - 1] || {};
     if (last.status === 'error') {
-      item.append(h('button', { class: 'link strong', text: '再問一次', on: { click: function () { followUp(thread, node, false, last.question); } } }));
+      item.append(h('button', { class: 'link strong', text: '再問一次', on: { click: function () { followUp(thread, last.question); } } }));
     } else {
-      item.append(h('button', { class: 'link strong', text: '追問', on: { click: function () { followUp(thread, node); } } }));
+      item.append(h('button', { class: 'link strong', text: '追問', on: { click: function () { followUp(thread); } } }));
     }
     if (PageLogic.lastAnswer(thread)) {
       item.append(h('button', { class: 'link plain', text: '轉成留言', on: { click: function () { convertToComment(thread); } } }));
@@ -2504,14 +2646,15 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     return item;
   }
   // 把收到的一串存進即時狀態（不重畫：別的地方還開著的輸入框不會被清掉）
-  function upsertThread(summary) {
+  // shown：畫面上已經就地更新了，各檔案不用再重畫一次
+  function upsertThread(summary, shown) {
     if (!live || !summary) return;
     var list = (live.ai_threads || []).filter(function (item) { return item.id !== summary.id; });
     list.push(summary);
     list.sort(function (a, b) { return Number(a.id.slice(1)) - Number(b.id.slice(1)); });
     live.ai_threads = list;
     indexLive();
-    Object.keys(fileViews).forEach(function (path) { fileViews[path].markAiSynced(); });
+    if (shown) Object.keys(fileViews).forEach(function (path) { fileViews[path].markAiSynced(); });
   }
 
   // 「會送到：」的選單。這個專案沒選過時先顯示「請選一家」，不自己挑；選了之後記在這台電腦上
@@ -2558,10 +2701,14 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
 
   // 問 AI 的輸入框。opts：target（新的問題問什麼）或 thread（追問哪一串）、host（包著輸入框、送出後要收掉的節點）、
   // question（先帶入的問題）、placeholder、stay（送出後輸入框留著，給整個 PR 的區塊用）、lazy（點進輸入框才整理附件）、
-  // place（新的一串要放在哪裡；沒給時放在輸入框旁邊）、onCancel
+  // place（新的一串要放在哪裡）、onStarted（服務開始回答了）、onCancel
   function askBox(opts) {
     var wrap = h('div', { class: 'composer ask' });
-    var text = opts.draftKey && aiDrafts[opts.draftKey] != null ? aiDrafts[opts.draftKey] : opts.question || '';
+    // question 是頁面先帶入的，typed 是他在別的輸入框打的、跟著過來的字
+    var text = opts.typed || opts.question || '';
+    // 送出的問題。服務開始回答之前，這一串只有這個（藏起來的）框知道：重畫之後由框的 putBack 一起放回去
+    var asked = null;
+    opts.host.putAsked = function () { if (asked) opts.place(asked); };
     var preview = { key: null, manifest: null, history: null, loading: false, error: '', stale: false };
     var busy = false;
     var area, message, context, notice, send;
@@ -2570,7 +2717,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     // 追問時，先前已經附上的只寫數量；提問的那個檔案本身（問 AI 意見時是意見所在的檔案）不列也不附
     var attached = opts.thread ? (opts.thread.files || []) : [];
     var aboutTarget = opts.thread ? opts.thread.target || {} : opts.target || {};
-    var targetFinding = aboutTarget.kind === 'finding' ? findings.filter(function (item) { return item.id === aboutTarget.id; })[0] : null;
+    var targetFinding = opts.thread ? threadFinding(opts.thread) : aboutTarget.kind === 'finding' ? findingById(aboutTarget.id) : null;
     var targetPath = aboutTarget.kind === 'lines' || aboutTarget.kind === 'file' ? aboutTarget.path
       : aboutTarget.kind === 'finding' ? aboutTarget.path || (targetFinding && targetFinding.path) || '' : '';
     var files = [], shown = { self: [], again: [], files: [], dropped: [] };
@@ -2796,8 +2943,14 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       wrap.textContent = '';
       var ready = PageLogic.askReady(aiState);
       if (ready.state === 'none' || ready.state === 'project' || ready.state === 'problem') {
-        // 沒有連接任何一家（或讀不到設定）：入口照常顯示，按了引導到設定
-        wrap.append(h('div', { class: 'ask-empty' }, [
+        // 沒有連接任何一家（或讀不到設定）：入口照常顯示，按了引導到設定。
+        // 已經打的字留在藏起來的輸入框：切回留言、連接好一家之後都還在，離開前也照樣先問
+        var kept = h('textarea', { hidden: true, 'aria-label': '先前打的字' });
+        keepsTyping(kept, opts.question);
+        kept.value = text;
+        kept.addEventListener('input', function () { text = kept.value; });
+        area = null;
+        wrap.append(kept, h('div', { class: 'ask-empty' }, [
           h('p', { text: ready.message }),
           h('p', { class: 'draft-note', text: '連接哪一家由你決定。' }),
           h('p', { class: 'draft-note', text: '問的時候，這個 PR 的 diff 與相關的檔案會送到那一家。' }),
@@ -2813,6 +2966,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         rows: '2', placeholder: opts.thread ? '接著問…' : opts.placeholder || '想問 AI 什麼？', 'aria-label': opts.thread ? '追問' : '要問 AI 的問題',
         maxlength: String(aiState.max_question || 4000)
       });
+      keepsTyping(area, opts.question);
       area.value = text;
       filesRow = h('div', { class: 'ask-files' });
       menu = h('div', { class: 'mention-menu', id: menuId, role: 'listbox', 'aria-label': '要標記的檔案', hidden: true });
@@ -2825,8 +2979,6 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       syncFiles();
       area.addEventListener('input', function () {
         text = area.value;
-        if (opts.draftKey) aiDrafts[opts.draftKey] = text;
-        if (opts.onInput) opts.onInput(text);
         refresh();
       });
       area.addEventListener('click', updateMention);
@@ -2952,24 +3104,22 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       if (opts.thread) payload.thread = opts.thread.id; else payload.target = opts.target;
       if (files.length) payload.files = files.slice();
       busy = true;
-      var host = opts.host || wrap;
-      var node = opts.thread ? opts.container : h('div', { class: 'ai-thread', 'data-for': aiKey(opts.target) });
-      if (!opts.thread) {
-        if (opts.place) opts.place(node);
-        else if (opts.stay) host.before(node);
-        else host.after(node);
-      }
+      var host = opts.host;
+      // 追問接在既有的那一串：框開著的時候重畫過的話，節點與內容都用現在的
+      var thread = opts.thread ? aiById[opts.thread.id] || opts.thread : null;
+      var node = thread ? document.getElementById('ai-' + thread.id) : h('div', { class: 'ai-thread' });
+      if (!thread) { asked = node; opts.place(node); }
+      var sent = area.value;
       host.hidden = true;
-      startAsk(node, payload, opts.thread || null, question, {
+      startAsk(node, payload, thread, question, {
         // 服務收下並送出了：新的問題收掉輸入框（整個 PR 的區塊留著、清空）
         started: function () {
           busy = false;
+          asked = null;
           if (opts.onStarted) opts.onStarted();
-          if (opts.draftKey) { delete aiOpen[opts.draftKey]; delete aiDrafts[opts.draftKey]; }
           files = [];
           if (opts.stay) {
-            text = '';
-            if (opts.onInput) opts.onInput('');
+            text = area.value.slice(sent.length).trim();  // 等的時候接到後面的字（見 typeInPrAsk）留著
             host.hidden = false;
             // 送出得比「會附上什麼」回來還快時，那個回應會被丟掉：整個重設，下次點進輸入框再整理
             preview = { key: null, manifest: null, history: null, loading: false, error: '', stale: false };
@@ -2981,9 +3131,10 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         // 送出之前就被擋下（例如還沒選供應者、舊分頁、同時問太多）：把輸入框拿回來，說明原因
         failed: function (error) {
           busy = false;
-          if (!opts.thread) { var zone = node.parentNode; node.remove(); dropEmptyZone(zone); }
+          asked = null;
           host.hidden = false;
-          text = question;
+          if (!thread) { var zone = node.parentNode; node.remove(); dropEmptyZone(zone); }
+          text = area.value;
           draw(error);
         }
       });
@@ -3007,7 +3158,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     // files：這一次另外附上的檔案，回答進行中問題底下就寫「另外附上：…」，不用等回答完
     var turn = { question: question, answer: '', status: 'running', provider_name: choice.name || '', model: choice.model || '',
       effort: choice.effort || '', at: new Date().toISOString(), files: (payload.files || []).slice() };
-    var run = { node: node, id: thread ? thread.id : null, kind: (payload.target || {}).kind || '', stop: null };
+    var run = { node: node, id: thread ? thread.id : null, stop: null };
     var refs = {};
     if (thread) {
       // 追問：這一串展開來看；收成一行時的狀態寫「回答中…」
@@ -3033,6 +3184,12 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       if (turn.answer) refs.body.append(richText(turn.answer));
       setNote(refs.note, PageLogic.turnNote(turn));
     }
+    // 這一串有新的內容：還在畫面上就就地更新；已經被別的重畫拿掉的，重畫那個檔案把它放回去
+    function keep(thread, update) {
+      var shown = node.isConnected;
+      upsertThread(thread, shown);
+      if (!shown) applyLive(live, null); else if (update) update();
+    }
     stopButton.addEventListener('click', function () {
       stopButton.disabled = true;
       setNote(refs.note, '停止中…');
@@ -3047,8 +3204,8 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         node.id = 'ai-' + run.id;
       } else if (event.type === 'start') {
         started = true;
-        upsertThread(event.thread);
         hooks.started();
+        keep(event.thread);
       } else if (event.type === 'text') {
         turn.answer += event.text || '';
         if (!painting) { painting = true; (window.requestAnimationFrame || setTimeout)(paint); }
@@ -3078,9 +3235,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
           return;
         }
         if (saved) {
-          upsertThread(saved);
-          if (node.isConnected) fillAiThread(node, saved, true);
-          else applyLive(live, null);
+          keep(saved, function () { fillAiThread(node, saved, true); });
           return;
         }
         // 送出之後和服務的連線斷了：回答可能已經存下來，重新讀一次
@@ -3092,98 +3247,77 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     });
   }
 
-  // 追問（question 有給時先帶入：出錯之後的「再問一次」）。restore：頁面重畫後放回去（不搶焦點）
-  function followUp(thread, node, restore, question) {
-    var key = 'follow:' + thread.id;
-    var next = node.nextElementSibling;
-    if (next && next.getAttribute('data-follow') === thread.id) {
-      var open = next.querySelector('textarea');
-      if (open && !restore) open.focus();
-      return;
-    }
-    aiOpen[key] = true;
-    if (!restore) setAiFold(thread.id, true);
-    var host = h('div', { class: 'titem new ai', 'data-follow': thread.id });
-    fillAiThread(node, thread, false);
-    host.append(askBox({
-      thread: thread, container: node, host: host, draftKey: key, question: question,
-      onCancel: function () {
-        delete aiOpen[key]; delete aiDrafts[key];
+  // 問 AI 的框（某一行以外的）。key 是哪一個框；opts 見 askBox。放回哪裡（putBack）由呼叫的人寫
+  function askHost(key, opts) {
+    var host = h('div', { class: 'titem new ai', 'data-box': key });
+    opts.host = host;
+    host.append(askBox(opts));
+    return host;
+  }
+  // 打開整個檔案、某一則意見、某一串追問的框；已經開著、或問題送出了在等 AI，就回到那一個（再開一個會把同一個問題送兩次）。
+  // seat(框) 把它放到該在的地方，重畫之後也用它放回去；沒有地方放了（那一串在別的分頁刪掉了）就回傳 false
+  function openAsk(key, seat, opts) {
+    var host = boxesOf(document, key)[0], fresh = !host;
+    if (fresh) {
+      opts.place = function (node) { host.before(node); };
+      opts.onCancel = function () {
+        var zone = host.parentNode;
         host.remove();
-        fillAiThread(node, aiById[thread.id] || thread, true);
-      }
-    }));
-    node.after(host);
+        dropEmptyZone(zone);
+        if (opts.onClose) opts.onClose();
+      };
+      host = askHost(key, opts);
+      host.putBack = function () {
+        if (seat(host) === false) return function () { typeInPrAsk(host.querySelector('textarea')); };
+        host.putAsked();
+      };
+      seat(host);
+    }
     var area = host.querySelector('textarea');
-    if (area && !restore) area.focus();
+    if (area) area.focus();
+    if (area && fresh) area.setSelectionRange(area.value.length, area.value.length);
+    return host.hidden ? host.previousElementSibling : host;  // 在等的時候看得到的是問答，框藏在它後面
   }
 
-  // 問整個檔案（檔案標題列的「問 AI」）：輸入框與問答放在檔案內容的最上面。restore：頁面重畫後放回去（不搶焦點）
-  function askAboutFile(file, view, restore) {
-    var key = 'file:' + file.path;
+  // 追問（question 有給時先帶入：出錯之後的「再問一次」）。框開著的時候，那一串下面不放「追問／轉成留言／刪除」
+  function followUp(thread, question) {
+    function fill(withActions) {
+      var node = document.getElementById('ai-' + thread.id);
+      if (node) fillAiThread(node, aiById[thread.id] || thread, withActions);
+      return node;
+    }
+    setAiFold(thread.id, true);
+    openAsk('follow:' + thread.id, function (host) {
+      // 問題送出了在等的時候，那一串正在顯示這一輪，不能重填
+      var node = host.hidden ? document.getElementById('ai-' + thread.id) : fill(false);
+      if (!node) return false;
+      node.after(host);
+    }, { thread: thread, question: question, onClose: function () { fill(true); } });
+  }
+
+  // 問整個檔案（檔案標題列的「問 AI」）：輸入框與問答放在檔案內容的最上面
+  function askAboutFile(file, view) {
     if (!view.isOpen()) view.setOpen(true);
-    var body = view.section.querySelector('.file-body');
-    if (!body) return;
-    var holder = body.querySelector(':scope > .file-ask');
-    if (!holder) { holder = h('div', { class: 'file-ask' }, h('div', { class: 'thread' })); body.prepend(holder); }
-    var zone = aiZoneIn(holder.querySelector('.thread'), true);
-    var boxes = zone.querySelectorAll('.titem.new');
-    for (var i = 0; i < boxes.length; i += 1) {
-      if (boxes[i].getAttribute('data-for') === key) {
-        var existing = boxes[i].querySelector('textarea');
-        if (existing && !restore) { existing.focus(); boxes[i].scrollIntoView({ block: 'center', behavior: SCROLL }); }
-        return;
-      }
-    }
-    aiOpen[key] = true;
-    var host = h('div', { class: 'titem new ai', 'data-for': key });
-    host.append(askBox({
-      target: { kind: 'file', path: file.path }, host: host, draftKey: key,
-      onCancel: function () {
-        delete aiOpen[key]; delete aiDrafts[key];
-        var parent = host.parentNode;
-        host.remove();
-        dropEmptyZone(parent);
-        if (!holder.querySelector('.ai-zone')) holder.remove();
-      }
-    }));
-    zone.append(host);
-    var area = host.querySelector('textarea');
-    if (area && !restore) { area.focus(); host.scrollIntoView({ block: 'center', behavior: SCROLL }); }
+    openAsk('file:' + file.path, function (host) {
+      var body = view.section.querySelector('.file-body');
+      var holder = body.querySelector(':scope > .file-ask');
+      if (!holder) { holder = h('div', { class: 'file-ask' }, h('div', { class: 'thread' })); body.prepend(holder); }
+      aiZoneIn(holder.querySelector('.thread'), true).append(host);
+    }, { target: { kind: 'file', path: file.path } }).scrollIntoView({ block: 'center', behavior: SCROLL });
   }
 
-  // 「請 AI 再確認」：輸入框放進這一行最後面的淡底區（不插在意見和別人的留言中間）。
-  // from：意見的按鈕或意見本身；restore：頁面重畫後放回去（不搶焦點）
-  function askAboutFinding(finding, from, restore) {
-    var key = 'finding:' + finding.id;
-    var container = from.closest('.thread');
-    if (!container) return;
-    var zone = aiZoneIn(container, true);
-    var boxes = zone.querySelectorAll('.titem.new');
-    for (var i = 0; i < boxes.length; i += 1) {
-      if (boxes[i].getAttribute('data-for') === key) {
-        var existing = boxes[i].querySelector('textarea');
-        if (existing && !restore) existing.focus();
-        return;
-      }
-    }
-    aiOpen[key] = true;
-    var host = h('div', { class: 'titem new ai', 'data-for': key });
-    host.append(askBox({
-      target: { kind: 'finding', id: finding.id, title: finding.title || '' }, host: host, draftKey: key,
-      question: '這則意見成立嗎？',
-      onCancel: function () { delete aiOpen[key]; delete aiDrafts[key]; var parent = host.parentNode; host.remove(); dropEmptyZone(parent); }
-    }));
-    zone.append(host);
-    var area = host.querySelector('textarea');
-    if (area && !restore) { area.focus(); area.setSelectionRange(area.value.length, area.value.length); }
+  // 「請 AI 再確認」：輸入框放進那一則意見所在的討論最後面的淡底區（不插在意見和別人的留言中間）
+  function askAboutFinding(finding) {
+    openAsk('finding:' + finding.id, function (host) {
+      aiZoneIn(document.getElementById('finding-' + finding.id).closest('.thread'), true).append(host);
+    }, { target: { kind: 'finding', id: finding.id, title: finding.title || '' }, question: '這則意見成立嗎？' });
   }
 
   // 那一行在不在目前的 diff 裡（轉成留言時，要掛在 Gitea 接受的行上）
   function diffHas(path, side, line) {
     var file = filesByPath[path];
     return !!file && file.hunks.some(function (hunk) {
-      return hunk.lines.some(function (item) { return side === 'old' ? item.t === 'del' && item.old === line : item.t !== 'del' && item['new'] === line; });
+      return hunk.lines.some(function (item) { return item[side === 'old' ? 'old' : 'new'] === line; });
     });
   }
   // 把最後一個回答帶進留言的輸入框：使用者改寫後才加入待送出；回答不會自己變成留言
@@ -3191,59 +3325,36 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     var answer = PageLogic.lastAnswer(thread);
     if (!answer) return;
     var target = thread.target || {};
-    var finding = target.kind === 'finding' ? findings.filter(function (item) { return item.id === target.id; })[0] || null : null;
+    var finding = threadFinding(thread);
     var place = PageLogic.commentPlace(thread, finding, function (side, line) {
       return diffHas(target.kind === 'lines' ? target.path : (finding && finding.path) || '', side, line);
     });
-    if (place.kind === 'line') {
-      var view = fileViews[place.path];
-      if (view) {
-        if (view.section.hidden) { filters.findings = false; filters.changed = false; applyFilters(); }
-        view.section.classList.add('all-hunks');
-        view.setOpen(true);
-        var selector = place.side === 'old'
-          ? 'tr[data-kind="del"][data-old="' + place.line + '"]'
-          : 'tr[data-kind]:not([data-kind="del"])[data-new="' + place.line + '"]';
-        var row = view.section.querySelector('table.diff ' + selector);
-        if (row) {
-          openEditor(row, place.path, place.side, place.line, null, { value: answer, aiThread: thread.id });
-          var box = row.nextSibling && row.nextSibling.querySelector('.titem.new');
-          if (box) box.scrollIntoView({ block: 'center', behavior: SCROLL });
-          return;
-        }
-      }
+    if (place.kind === 'line' && fileViews[place.path]) {
+      var row = goTo(place.path, function () { return fileViews[place.path].section.querySelector(rowSelector(place.side, place.line)); });
+      openEditor(row, place.path, place.side, place.line, null, { value: answer, source: { ai_thread: thread.id } }).scrollIntoView({ block: 'center', behavior: SCROLL });
+      return;
     }
-    overallPending = { text: answer, aiThread: thread.id, path: place.path || '' };
-    renderLiveZones();
-    var card = document.getElementById('overall-drafts');
-    if (card) {
-      card.scrollIntoView({ block: 'center', behavior: SCROLL });
-      var area = card.querySelector('textarea');
-      if (area) area.focus();
-    }
+    typeOverall(answer, { source: { ai_thread: thread.id }, path: place.path, done: function () {
+      document.getElementById('overall-drafts').scrollIntoView({ block: 'center', behavior: SCROLL });
+      overallBox().focus();
+    } });
   }
 
   // 「問 AI」區塊：針對整個 PR 問，另外放已經不在這一輪的問答。問過的在淡底區，下面一直有問新問題的輸入框
-  var prAskText = '';
   function aiPrCard() {
-    var nodes = aiGeneral.map(aiThreadView);
-    Object.keys(aiRunning).forEach(function (id) {
-      if (aiRunning[id].kind === 'pr' && !aiById[id]) nodes.push(aiRunning[id].node);
-    });
-    var holder = h('div', { class: 'thread' });
-    var zone = nodes.length ? h('div', { class: 'ai-zone' }, nodes) : null;
-    var host = h('div', { class: 'titem new ai' });
-    host.append(askBox({
-      target: { kind: 'pr' }, host: host, stay: true, lazy: true, question: prAskText,
-      placeholder: nodes.length ? '問新的問題…' : '想問 AI 什麼？',
-      onInput: function (value) { prAskText = value; },
+    var opts = {
+      target: { kind: 'pr' }, stay: true, lazy: true, placeholder: aiGeneral.length ? '問新的問題…' : '想問 AI 什麼？',
+      onStarted: function () { opts.placeholder = '問新的問題…'; },
       place: function (node) {
-        var current = holder.querySelector(':scope > .ai-zone');
-        if (!current) { current = h('div', { class: 'ai-zone' }); holder.insertBefore(current, host); }
-        current.append(node);
+        var zone = aiZoneIn(host.parentNode, false);
+        if (!zone) { zone = h('div', { class: 'ai-zone' }); host.before(zone); }
+        zone.append(node);
       }
-    }));
-    appendChildren(holder, [zone, host]);
+    };
+    var host = askHost('pr', opts);
+    // 換掉剛畫出來的那一個空的框
+    host.putBack = function () { prAskHost().replaceWith(host); host.putAsked(); };
+    var holder = h('div', { class: 'thread' }, [aiGeneral.length ? h('div', { class: 'ai-zone' }, aiGeneral.map(aiThreadView)) : null, host]);
     return h('div', { class: 'card', id: 'ask-ai' }, [
       h('h2', { text: '問 AI' }),
       h('div', null, [
@@ -3253,6 +3364,15 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       ]),
       holder
     ]);
+  }
+
+  function prAskHost() { return document.querySelector('#ask-ai [data-box="pr"]'); }
+  // 追問的那一串不在了：打到一半的字接到「問 AI」區塊的輸入框
+  function typeInPrAsk(from) {
+    var area = prAskHost().querySelector('textarea');
+    if (!from || !area || !isTyping(from)) return;
+    area.value = joinTexts(area.value, from.value);
+    area.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
   function noteCard(note) {
@@ -3313,7 +3433,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       hunk.lines.forEach(function (line, lineIndex) {
         var onNew = line['new'] != null ? 'new:' + line['new'] : null;
         var onOld = line.old != null ? 'old:' + line.old : null;
-        var mark = (line.t !== 'del' && onNew && marks[onNew]) || (line.t !== 'add' && onOld && marks[onOld]) || '';
+        var mark = (onNew && marks[onNew]) || (onOld && marks[onOld]) || '';
         var fresh = line.t === 'add' && roundNew[line['new']];
         var codeRow = h('tr', { class: line.t + rest + (mark ? ' mark-' + mark : '') + (fresh ? ' round-new' : ''), 'data-kind': line.t, 'data-old': line.old, 'data-new': line['new'] }, [
           h('td', { class: 'no', text: line.old == null ? '' : String(line.old) }),
@@ -3337,7 +3457,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         inRun = !!fresh;
         if (line.t !== 'del') delStart = null;
         var rowComments = [], rowNotes = [], rowFindings = [], rowDrafts = [], rowAi = [];
-        [line.t !== 'del' && onNew, line.t !== 'add' && onOld].forEach(function (key) {
+        [onNew, onOld].forEach(function (key) {
           if (!key || !attach[key]) return;
           rowComments = rowComments.concat(attach[key].comments);
           rowNotes = rowNotes.concat(attach[key].notes);
@@ -3377,13 +3497,11 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
           var range = PageLogic.lineRange(lineAnchor, { side: side, line: number }, MAX_LINE_SPAN);
           if (range.error) { window.alert(range.error); return; }
           // 上一次點的那一行開著的輸入框：打到一半的字帶過來，那個框收掉
-          var carry = '';
-          var boxes = table.querySelectorAll('.titem.new[data-line-box]');
-          for (var i = 0; i < boxes.length; i += 1) {
-            if (boxes[i].getAttribute('data-line-box') !== lineAnchor.side + ':' + lineAnchor.line) continue;
-            var typed = boxes[i].querySelector('textarea');
+          var from = boxAt(table, boxKey(lineAnchor.side, lineAnchor.line)), carry = '';
+          if (from) {
+            var typed = from.querySelector('textarea');
             carry = typed ? typed.value : '';
-            if (boxes[i].closeBox) boxes[i].closeBox(); else boxes[i].remove();
+            from.closeBox();
           }
           var endRow = table.querySelector(rowSelector(range.side, range.end_line));
           if (endRow) openEditor(endRow, file.path, range.side, range.end_line, null, { mode: 'ask', range: range, carry: carry });
@@ -3469,12 +3587,9 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       if (file.sensitive_markers && file.sensitive_markers.length) {
         bodyNode.append(h('div', { class: 'file-note warn', text: '偵測到疑似敏感字樣：' + file.sensitive_markers.join('、') }));
       }
-      // 問整個檔案的問答放在最上面；開著的輸入框（頁面重畫前打到一半的）也放回去
+      // 問整個檔案的問答放在最上面
       var wholeAi = aiOn ? aiWholeFile[file.path] || [] : [];
       if (wholeAi.length) bodyNode.append(h('div', { class: 'file-ask' }, h('div', { class: 'thread' }, aiZoneNode(wholeAi))));
-      if (aiOn && aiOpen['file:' + file.path]) {
-        Promise.resolve().then(function () { if (bodyNode.isConnected) askAboutFile(file, view, true); });
-      }
       var staleDrafts = (draftsByPath[file.path] || []).filter(function (draft) { return !draft.valid; });
       if (staleDrafts.length) bodyNode.append(h('div', { class: 'file-talk' }, h('div', { class: 'thread' }, staleDrafts.map(draftCard))));
       // 問 AI 時的那一行已經改了：問答照樣留著，放在檔案的最上面（和既有留言「那一行已經改了」的做法一樣）
@@ -3541,7 +3656,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         live ? live.connection.can_resolve === true : false,
         draftsByPath[file.path] || [],
         (commentsByPath[file.path] || []).map(function (c) { return [c.id, c.anchor, c.resolved, c.body.length]; }),
-        list.map(function (f) { var d = decisionFor(f); return [d ? d.status : '', !!draftByFinding[f.id]]; })
+        list.map(findingState)
       ]);
     }
     // 問 AI 的那一部分另外算：問答在畫面上已經就地更新時（回答開始、回答完），只把它標成已同步，
@@ -3565,9 +3680,11 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       view.liveSignature = signature;
       view.aiSignature = ai;
       if (!view.rendered) return;
-      bodyNode.textContent = '';
-      view.rendered = false;
-      if (view.isOpen()) renderBody();
+      repaint(bodyNode, function (boxes) {
+        bodyNode.textContent = '';
+        view.rendered = false;
+        if (view.isOpen() || boxes) renderBody();  // 收合著的檔案裡也可能有開著的留言框
+      });
     };
     view.liveSignature = liveSignature();
     view.aiSignature = aiPart();
@@ -3643,7 +3760,13 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
   // 舊分頁：分頁開著的期間已經準備好新的一輪。送出與合併都不能按，重新整理就會看到新的一輪
   function syncStaleNotice() {
     staleZone.textContent = '';
-    if (!pageIsStale()) return;
+    if (!pageIsStale()) {
+      if (serviceIsOld()) staleZone.append(h('div', { class: 'card banner' }, [
+        h('p', { class: 'prose', text: OLD_SERVICE }), h('p', { class: 'prose', text: '已經加入待送出的留言都還在。' }),
+        h('p', { class: 'prose', text: '輸入框裡還沒加入的字不會留著，要的話先複製起來。' })
+      ]));
+      return;
+    }
     staleZone.append(h('div', { class: 'card banner', id: 'stale-banner' }, [
       h('p', { class: 'prose', text: '這一頁是第 ' + shownRound.number + ' 輪，已經有新的一輪了。' }),
       h('p', { class: 'prose', text: '這一頁不能送出、不能合併，也不能問 AI。' }),
@@ -3669,9 +3792,11 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     });
   }
   function renderGeneralFindings() {
-    generalBox.textContent = '';
-    var general = findings.filter(function (finding) { return finding.anchor === 'general'; });
-    if (general.length) generalBox.append(h('div', { class: 'card' }, [h('h2', { text: '整體意見' }), h('div', { class: 'thread' }, findingsWithAi(general))]));
+    repaint(generalBox, function () {
+      generalBox.textContent = '';
+      var general = findings.filter(function (finding) { return finding.anchor === 'general'; });
+      if (general.length) generalBox.append(h('div', { class: 'card' }, [h('h2', { text: '整體意見' }), h('div', { class: 'thread' }, findingsWithAi(general))]));
+    });
   }
   var stateTag = h('span', { class: 'tag strong', hidden: true });
   function refreshLiveChrome() {
@@ -3685,7 +3810,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     liveUi.conn.textContent = ready ? '已連接' + (live.connection.user ? '：' + live.connection.user : '') : '連接 Gitea';
     liveUi.conn.className = 'conn' + (ready ? '' : ' off');
     liveUi.conn.title = ready && live.connection.version ? 'Gitea ' + live.connection.version : '';
-    liveUi.submit.textContent = '送出 review（' + live.drafts.length + '）';
+    liveUi.submit.textContent = unsureReview() ? '確認上一次的送出' : '送出 review（' + live.drafts.length + '）';
     liveUi.submit.disabled = !ready || stale;
     liveUi.reload.hidden = !stale;
     liveUi.submit.title = stale ? '這一頁不是最新的一輪，請重新整理' : ready ? '' : '先在頁面最上方連接 Gitea';
@@ -3706,7 +3831,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         token.value = '';
         button.disabled = false;
         // 連上之後重新載入：PR 的標題、作者與既有的留言這時才讀得到。
-        if (res.ok) { message.className = 'msg good'; message.textContent = '已連接，重新載入中…'; window.location.reload(); return; }
+        if (res.ok) { message.className = 'msg good'; message.textContent = '已連接。頁面沒有自己重新載入的話，請按重新整理。'; window.location.reload(); return; }
         message.className = 'msg error';
         message.textContent = res.message || '沒有連上。';
         attachReportThis(message, res);
@@ -3731,56 +3856,63 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       ])
     ]);
   }
-  // 問 AI 的回答轉成整體留言時帶入的內容：{ text, aiThread, path }。畫面重畫時留著，直到加入待送出或按「不用了」
-  var overallPending = null;
-  var overallTyped = '';
+  // 整體留言的框裡現在的字：{ text }。放進不是自己打的字（問 AI 的回答、採用的意見）時換成新的一份，另外記著
+  // { start: 剛帶進來時的字, answer: 帶進來的那一段, source, path, before: 帶進來之前的那一份 }。按「不用了」回到 before；加入待送出之後清空
+  var overallWords = { text: '' };
+  function overallBox() { return document.querySelector('#overall-drafts [data-box="overall"] textarea'); }
+  // 把一段字放進整體留言的框，接在自己打的、改過的字後面；上一個帶進來、沒動過的回答換成新的。
+  // options.source：字從哪裡來（見 sourceName）；edited：是他改到一半的字，不是原封不動帶進來的；path：關於哪個檔案；done：放好之後
+  function typeOverall(text, options) {
+    whenSaved(overallBox(), function () {
+      if (sourceName(options.source)) {
+        var before = overallWords.before && overallWords.text === overallWords.start ? overallWords.before : overallWords;
+        var all = joinTexts(before.text, text);
+        overallWords = { text: all, start: options.edited ? null : all, answer: options.edited ? '' : text, source: options.source, path: options.path || '', before: before };
+      } else {
+        for (var words = overallWords; words; words = words.before) words.text = joinTexts(words.text, text);  // 按「不用了」之後也還在
+      }
+      renderLiveZones();
+      if (options.done) options.done();
+    });
+  }
   function overallDraftsCard() {
     var overall = live.drafts.filter(function (draft) { return draft.line == null; });
-    var pending = overallPending;
+    var words = overallWords, source = words.source;
     var box = composer({
       label: '整體留言', placeholder: '針對整個 PR 的留言…', verb: '加入', submitLabel: '加入待送出',
-      value: pending ? pending.text : overallTyped, rows: pending ? 8 : 2,
-      onSubmit: function (text, fail) {
-        var draft = { path: pending ? pending.path : '', line: null, body: text };
-        if (pending) draft.ai_thread = pending.aiThread;
-        api('/api/draft', draft).then(function (res) {
-          if (res.ok) { overallPending = null; overallTyped = ''; applyResult(res, card); } else fail(res.message || '沒有儲存', res);
-        });
+      value: words.text, saved: words.answer, rows: source ? 8 : 2,
+      onSaved: function () { overallWords = { text: '' }; },
+      save: function (text) {
+        var draft = { path: '', line: null, body: text };
+        if (!source) return api('/api/draft', draft);
+        draft.path = words.path;
+        return api('/api/draft', withRound(withSource(draft, source)));  // 意見的編號每一輪重新編，要帶著輪次
       }
     });
-    box.querySelector('textarea').addEventListener('input', function (ev) {
-      if (pending) pending.text = ev.target.value; else overallTyped = ev.target.value;
-    });
+    var area = box.querySelector('textarea');
+    area.addEventListener('input', function () { words.text = area.value; });
+    var item = h('div', { class: 'titem new', 'data-box': 'overall' }, [
+      source ? h('div', { class: 'tmeta' }, [
+        h('span', { text: sourceNote(source, words.path ? '（關於 ' + words.path + '）' : '') }),
+        h('span', { class: 'spacer' }),
+        h('button', { class: 'link plain', text: '不用了', on: { click: function () { overallWords = words.before; renderLiveZones(); } } })
+      ]) : null,
+      box
+    ]);
+    // 已經加入、或換成另一則 AI 回答時，用重畫出來的那一個
+    item.putBack = function () {
+      if (words !== overallWords) return;
+      if (area.value !== words.text) area.value = words.text;
+      overallBox().closest('[data-box]').replaceWith(item);
+    };
     var card = h('div', { class: 'card', id: 'overall-drafts' }, [
       h('h2', { text: '我要留的話' }),
       h('p', { class: 'draft-note', text: '要針對某一行留言，直接點 diff 裡的行號。寫在這裡的會放進 review 的整體說明。全部寫完後按右上角的「送出 review」。' }),
-      h('div', { class: 'thread' }, overall.map(draftCard).concat([
-        h('div', { class: 'titem new' }, [
-          pending ? h('div', { class: 'tmeta' }, [
-            h('span', { text: '由問 AI 的回答改寫' + (pending.path ? '（關於 ' + pending.path + '）' : '') + '：改好再加入待送出。送出時結尾會加上「AI 輔助審查」。' }),
-            h('span', { class: 'spacer' }),
-            h('button', { class: 'link plain', text: '不用了', on: { click: function () { overallPending = null; renderLiveZones(); } } })
-          ]) : null,
-          box
-        ])
-      ]))
+      h('div', { class: 'thread' }, overall.map(draftCard).concat([item]))
     ]);
     return card;
   }
-  function goToComment(comment) {
-    var view = fileViews[comment.path];
-    if (view) {
-      if (view.section.offsetParent === null) { filters.findings = false; filters.changed = false; applyFilters(); }
-      view.setOpen(true);
-    }
-    var node = document.getElementById('gc-' + comment.id);
-    if (!node) return;
-    var folded = node.closest('details');
-    if (folded) folded.open = true;
-    node.scrollIntoView({ block: 'center', behavior: SCROLL });
-    node.classList.add('flash');
-    setTimeout(function () { node.classList.remove('flash'); }, 2200);
-  }
+  function goToComment(comment) { flash(goTo(comment.path, function () { return document.getElementById('gc-' + comment.id); })); }
   function commentsCard() {
     if (!live.comments.length && !live.reviews.length) return null;
     var REVIEW_STATE = { APPROVED: '核准', REQUEST_CHANGES: '要求修改', COMMENT: '留言' };
@@ -3826,7 +3958,8 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     ]);
     return card;
   }
-  function renderLiveZones() {
+  function renderLiveZones() { repaint(talkZone, drawLiveZones); }
+  function drawLiveZones() {
     renderRoundMine();
     connectZone.textContent = '';
     talkZone.textContent = '';
@@ -3853,6 +3986,14 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
   };
   var CHECK_WORD = { success: '通過', failure: '失敗', pending: '進行中', warning: '有警告' };
 
+  // 送出了、結果還沒有告訴他的那一份 review（沒有就是 null）：{ attempt 編號, event 結論, summary 整體說明 }。
+  // 服務記著的優先：重新整理、換了分頁都接得下去；連服務都沒回應、或結果是關掉視窗之後才到的，用這一頁記著的編號
+  var SUBMIT_CHECK_EVERY = 8000, SUBMIT_CHECKS = 10;
+  var submitUnsure = '';
+  function unsureReview() {
+    var waiting = (live.unconfirmed || []).filter(function (item) { return item.kind === 'review'; })[0];
+    return waiting || (submitUnsure ? { attempt: submitUnsure } : null);
+  }
   // 按下右上角的「送出 review」：先向服務讀一次最新狀態，預設結論要以 Gitea 現在的狀態為準
   // （頁面開著的期間 PR 可能被合併或關閉）。讀不到就用頁面上已經有的資料。
   function startSubmit() {
@@ -3860,8 +4001,8 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     readLive(5000, true).then(function (res) {
       if (res && res.ok && res.live) applyLiveQuiet(res.live);
       refreshLiveChrome();
-      // 舊分頁不打開送出視窗：上方的說明會請使用者重新整理
-      if (pageIsStale()) { scrollToNode(staleZone); return; }
+      // 舊分頁、舊的服務不打開送出視窗：上方的說明會寫接著怎麼做
+      if (pageIsStale() || serviceIsOld()) { syncStaleNotice(); scrollToNode(staleZone); return; }
       openSubmitDialog();
     });
   }
@@ -3876,14 +4017,8 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     return { own: own, state: pr.state || data.pr.state || 'open', closedBlocked: pr.closed_review_blocked === true };
   }
 
-  // 還沒處理的 AI 意見：沒有忽略、沒有採用成留言、也還沒送出的（和意見卡片上的「待處理」同一套判斷）
-  function openFindings() {
-    return findings.filter(function (finding) {
-      var decision = decisionFor(finding);
-      return !(decision && (decision.status === 'ignored' || decision.status === 'sent')) && !draftByFinding[finding.id];
-    });
-  }
-  // 送出與合併之前要知道的兩件事：還沒處理的意見、已看幾檔。onLeave 有給時才放「看第一則」「回去看」（會關掉視窗）
+  function openFindings() { return findings.filter(function (finding) { return !findingState(finding); }); }
+  // 送出與合併之前要知道的事：還沒處理的意見；送出時再加上還沒儲存的字、已看幾檔。onLeave 有給時才放「看第一則」「回去看」（會關掉視窗）
   function statusFacts(onLeave, withViewed) {
     var open = openFindings();
     var order = { P0: 0, P1: 1, P2: 2 };
@@ -3895,6 +4030,12 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       ] : []) : '沒有'));
     }
     if (withViewed) {
+      // 還沒加入、還沒儲存的字不會送出去：先說，不讓他以為送出的是改過的那一份。問 AI 的不會送到 Gitea，不用提
+      var loose = typingIn(document).filter(function (area) { return !area.closest('.ask'); });
+      if (loose.length) rows.push(h('dt', { text: '還沒儲存的字' }), h('dd', null, [
+        h('span', { class: 'error', text: '有 ' + loose.length + ' 個輸入框還沒按「加入待送出」或「儲存」，這次不會送出' }),
+        h('a', { href: '#', text: '回去看', on: { click: function (ev) { ev.preventDefault(); onLeave(); goToBox(loose[0]); } } })
+      ]));
       var total = data.files.length;
       var done = data.files.filter(isViewed).length;
       var next = data.files.filter(function (file) { return !isViewed(file); })[0];
@@ -3903,25 +4044,29 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         onLeave && next && fileViews[next.path] ? h('a', { href: '#', text: '回去看', on: { click: function (ev) {
           ev.preventDefault();
           onLeave();
-          var view = fileViews[next.path];
-          if (view.section.offsetParent === null) { filters.findings = false; filters.changed = false; applyFilters(); }
-          scrollToNode(view.section);
+          goToSection(fileViews[next.path].section);
         } } }) : null
       ]));
     }
     return rows.length ? h('dl', { class: 'facts' }, rows) : null;
   }
 
-  // 送出視窗裡自己打的整體說明：關掉視窗（例如按「看第一則」回去看）之後留著，下次打開放回去；送出成功才清掉
-  var submitSummary = '';
-  function openSubmitDialog() {
+  // 送出視窗裡自己打的整體說明：關掉視窗（例如按「看第一則」回去看）之後留著，下次打開放回去。
+  // summaryWith 是帶著它送出的那一次：那一次真的送出了才清掉（別的分頁送的那一份有自己的說明）
+  var submitSummary = '', summaryWith = '';
+  function goToBox(area) {
+    var path = Object.keys(fileViews).filter(function (key) { return fileViews[key].section.contains(area); })[0];
+    goTo(path, function () { return area; }).focus({ preventScroll: true });
+  }
+  // note：重新打開的原因（送出的途中，待送出的留言變了）；kept：那時候他選的結論，不換回預設
+  function openSubmitDialog(note, kept) {
     closeOverlays();
     var old = document.getElementById('submit-dialog');
-    if (old) old.remove();
+    if (old) { old.close(); old.remove(); }  // 還在等結果的那一個，看自己是不是開著來決定要不要顯示
     var inline = live.drafts.filter(function (draft) { return draft.line != null && draft.valid; });
     var overall = live.drafts.filter(function (draft) { return draft.line == null; });
     var skipped = live.drafts.filter(function (draft) { return draft.line != null && !draft.valid; });
-    var count = inline.length + overall.length;
+    var count = inline.length + overall.length, shownVersion = live.pending_version;  // 送出時帶著，服務用它確認他看到的就是要送的
     var summary = h('textarea', { id: 'review-summary', rows: '2', placeholder: '給作者的一段話…' });
     var summaryNote = h('p', { class: 'draft-note', hidden: true, text: '這是預設的說明，可以直接改。' });
     var message = h('div', { class: 'msg' });
@@ -3935,7 +4080,12 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     ];
     var input = verdictInput();
     var rules = PageLogic.verdictRules(input, settings.default_event, count);
-    var picked = options.filter(function (option) { return option[0] === rules.pick; })[0] || options[0];
+    // 上一次送出的結果還沒有告訴他：先問。那一次選的結論與說明放回來，沒有送到的話可以直接再送
+    var waiting = unsureReview();
+    var wanted = kept || (waiting && waiting.event) || '';
+    var pick = wanted && !rules.blocked[wanted] ? wanted : rules.pick;
+    if (kept && pick !== kept) note += '「' + REVIEW_WORD[kept] + '」現在不能選（' + rules.blocked[kept] + '），結論先換成「' + REVIEW_WORD[pick] + '」。';
+    var picked = options.filter(function (option) { return option[0] === pick; })[0] || options[0];
     var summaryLabel = h('label', { class: 'flabel', 'for': 'review-summary' });
     // Gitea 規定「要求修改」一定要有說明；寫在「我要留的話」的整體留言也算，所以有它就不用再填。
     function needsSummary() { return picked[0] === 'REQUEST_CHANGES' && !overall.length; }
@@ -3950,7 +4100,11 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       autoText = next.autoText;
       summaryNote.hidden = autoText === null || summary.value !== autoText;
     }
-    summary.addEventListener('input', function () { summaryNote.hidden = autoText === null || summary.value !== autoText; });
+    summary.addEventListener('input', function () { summaryNote.hidden = autoText === null || summary.value !== autoText; keepSummary(); });
+    // 自動帶入的說明不算自己打的；自己打或改過的才留著。不管怎麼關掉視窗都留，下次打開放回去
+    function keepSummary() {
+      if (summary.isConnected && !others) submitSummary = autoText !== null && summary.value === autoText ? '' : summary.value;
+    }
     // 按鈕上直接寫出按下去會發生什麼事：哪一種結論、幾則留言。
     function labelSend() {
       send.textContent = force ? '仍然送出' : '送出：' + picked[1] + (count ? '（' + count + ' 則）' : '');
@@ -3985,8 +4139,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       return row;
     }
     function closeDialog() {
-      // 自動帶入的說明不算自己打的；自己打或改過的才留著
-      if (summary.isConnected) submitSummary = autoText !== null && summary.value === autoText ? '' : summary.value;
+      keepSummary();
       dialog.close();
       dialog.remove();
     }
@@ -4014,44 +4167,102 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     ]);
     var actions = h('div', { class: 'dialog-actions' }, [cancel, send]);
     var dialog = h('dialog', { id: 'submit-dialog', 'aria-label': '送出 review' }, [body, actions]);
-    // 合併送出之後到結果回來之前，Esc 不關掉視窗：關掉的話合併照常進行，結果卻看不到
-    var merging = false;
-    dialog.addEventListener('cancel', function (ev) { if (merging) ev.preventDefault(); });
-    // 不管怎麼關掉（Esc、取消、開別的浮層），自己打的整體說明都留著，下次打開放回去
-    dialog.addEventListener('close', function () {
-      if (summary.isConnected) submitSummary = autoText !== null && summary.value === autoText ? '' : summary.value;
-    });
-    if (submitSummary) summary.value = submitSummary;
+    // 送出、合併之後到結果回來之前不能關掉視窗：關掉的話照常進行，結果卻看不到。開別的浮層時也不關（見 closeOpenDialogs）
+    var working = false;
+    function setWorking(on) {
+      working = on;
+      if (on) dialog.setAttribute('data-busy', '1'); else dialog.removeAttribute('data-busy');
+    }
+    onEscape(dialog, function () { if (!working) closeDialog(); });
+    var checkTimer = null;
+    dialog.addEventListener('close', function () { keepSummary(); clearTimeout(checkTimer); });
+    // 正在確認的那一份的說明。這一頁沒有自己打的：當成他打的放回來（確定沒送到之後只剩這一頁有）；有的話先只給他看，不蓋掉自己打的
+    var others = waiting && waiting.attempt !== summaryWith ? String(waiting.summary || '') : '';
+    if (others && !submitSummary.trim()) { submitSummary = others; summaryWith = waiting.attempt; others = ''; }
+    summary.value = others || submitSummary;
     syncDefaultSummary();
     labelSend();
     cancel.addEventListener('click', closeDialog);
     send.addEventListener('click', function () {
-      var chosen = dialog.querySelector('input[name="review-event"]:checked');
       if (needsSummary() && !summary.value.trim()) {
         message.className = 'msg error';
         message.textContent = '「要求修改」要寫整體說明：請寫下要作者修改什麼。';
         summary.focus();
         return;
       }
-      send.disabled = true;
-      message.className = 'msg';
-      message.textContent = '送出中…';
-      api('/api/submit', withRound({ event: chosen ? chosen.value : 'COMMENT', body: summary.value, force: force })).then(function (res) {
-        send.disabled = false;
-        if (res.ok) {
-          submitSummary = '';
-          applyLive(res.live, null);
-          showSubmitted(res);
-          return;
-        }
-        message.className = 'msg error';
-        message.textContent = res.message || '沒有送出。';
-        attachReportThis(message, res);
-        if (res.stale) send.disabled = true;  // 舊分頁：重新整理之前不能再送
-        if (res.need_body) summary.focus();
-        if (res.head_moved) { force = true; labelSend(); }
-      });
+      // 每按一次一個新的編號：同一個編號服務只送一次，沒等到回應時拿它問結果
+      var attempt = Date.now().toString(36) + Math.random().toString(36).slice(2);
+      summaryWith = attempt;
+      setWorking(true);
+      ask({ event: picked[0], body: summary.value, force: force, attempt: attempt, pending_version: shownVersion }, '送出中…', 0);
     });
+    function say(text, kind) {
+      message.className = 'msg' + (kind ? ' ' + kind : '');
+      message.textContent = text;
+      seeMessage();
+    }
+    // 送出，或只問那一次後來怎麼了（check）。等結果的時候，送出與說明都不能動
+    function ask(payload, text, times) {
+      clearTimeout(checkTimer);
+      send.disabled = true;
+      summary.readOnly = true;
+      cancel.disabled = working;
+      say(text);
+      api('/api/submit', withRound(payload)).then(function (res) { settle(res, payload.attempt, times); });
+    }
+    function confirmSent(attempt, times, text) { ask({ check: true, attempt: attempt }, text || '正在確認有沒有送出去…', times); }
+    function settle(res, asked, times) {
+      var made = PageLogic.sendResult(res, times, SUBMIT_CHECKS, 'Gitea'), attempt = res.attempt || asked;
+      setWorking(false);
+      cancel.disabled = false;
+      // 確認的途中關掉了視窗：結果還沒有人看到，先不算有結果。右上角照樣寫「確認上一次的送出」，再打開會問到同一個結果
+      submitUnsure = made.outcome === 'unsure' || !dialog.open ? attempt : '';
+      if (made.outcome === 'sent' && asked === summaryWith) submitSummary = '';
+      if (res.live) applyLive(res.live, null); else refreshLiveChrome();  // 檔案裡的卡片一律照現在的畫，不管有沒有人看到結果
+      if (!dialog.open) return;
+      if (made.outcome === 'sent') { showSubmitted(res); return; }
+      if (made.outcome === 'unsure') { showUnsure(res, made, attempt, times); seeMessage(); return; }
+      if (others) { summary.value = joinTexts(submitSummary, others); others = ''; keepSummary(); }  // 沒有送到：兩邊打的都放回來
+      if (live.pending_version !== shownVersion) {  // 待送出的變了（上一次的其實送到了、別的分頁改過）：照現在的重新打開
+        closeDialog();
+        openSubmitDialog(made.message, picked[0]);
+        return;
+      }
+      cancel.textContent = '取消';
+      send.disabled = !!res.stale;  // 舊分頁：重新整理之前不能再送
+      summary.readOnly = false;
+      say(made.message || '沒有送出。', 'error');
+      attachReportThis(message, res);
+      if (res.stuck) askHim(res.attempt);
+      if (res.need_body) summary.focus();
+      if (res.head_moved) { force = true; labelSend(); }
+      seeMessage();
+    }
+    // 留言多的時候，說明與按鈕落在要往下捲才看得到的地方
+    function seeMessage() { message.scrollIntoView({ block: 'nearest' }); }
+    // 還不確定：不能再送，自己再問幾次；問不出來就換成一顆按鈕，由他決定什麼時候再問
+    function showUnsure(res, made, attempt, times) {
+      cancel.textContent = '關閉';
+      say(made.message);
+      attachReportThis(message, res);
+      if (res && res.stuck) askHim(attempt);
+      if (made.again) checkTimer = setTimeout(function () { confirmSent(attempt, times + 1, made.message); }, SUBMIT_CHECK_EVERY);
+      else message.append(h('button', { class: 'link', type: 'button', text: '再確認一次', on: { click: function () { confirmSent(attempt, 0); } } }));
+    }
+
+    // 等了一分鐘，服務還是認不出來（例如讀不到 PR 上的 review）：再等也不會有結果，請他自己到 Gitea 看過再選，不一直鎖著
+    function askHim(attempt) {
+      var url = safeUrl(data.pr.url);
+      function told(text, outcome) {
+        return h('button', { class: 'outline', type: 'button', text: text, on: { click: function () {
+          ask({ check: true, attempt: attempt, told: outcome }, '正在記下來…', 0);
+        } } });
+      }
+      message.append(h('div', { class: 'told' }, [
+        url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', text: '到 Gitea 看' }) : null,
+        told('Gitea 上有，已經送出了', 'sent'), told('Gitea 上沒有，讓我再送', 'not_sent')
+      ]));
+    }
 
     // 送出之後，同一個視窗換成結果；核准而且可以合併時，接著問要不要合併。
     function showSubmitted(res) {
@@ -4060,11 +4271,13 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       var sent = '已送出：' + (REVIEW_WORD[res.event] || res.event) + (res.sent ? '，包含 ' + res.sent + ' 則行內留言' : '');
       var link = safeUrl(res.url) ? h('a', { href: res.url, target: '_blank', rel: 'noopener noreferrer', text: '在 Gitea 查看' }) : null;
       var close = h('button', { text: '關閉', on: { click: closeDialog } });
-      // Gitea 1.27 起回覆一則一個請求：沒送出的留在待送出，這裡一則一行寫原因
-      var failures = res.reply_failures || [];
-      var failed = failures.length ? h('div', { class: 'msg error' }, [
-        h('p', { text: failures.length + ' 則回覆沒有送出，還留在待送出，可以再送一次：' }),
-        h('ul', { class: 'plain' }, failures.map(function (item) { return h('li', { text: item.message }); }))
+      // Gitea 1.27 起回覆一則一個請求：沒送出的留在待送出，這裡一則一行寫原因；還不確定的分開寫，不說成沒有送出
+      var replies = { not_sent: [], unsure: [] };
+      (res.reply_failures || []).forEach(function (item) { replies[PageLogic.sendOutcome(item)].push(item); });
+      var failed = replies.not_sent.length || replies.unsure.length ? h('div', { class: 'msg error' }, [
+        replies.not_sent.length ? h('p', { text: replies.not_sent.length + ' 則回覆沒有送出，還留在待送出，可以再送一次：' }) : null,
+        replies.not_sent.length ? h('ul', { class: 'plain' }, replies.not_sent.map(function (item) { return h('li', { text: item.message }); })) : null,
+        replies.unsure.length ? h('p', { text: replies.unsure.length + ' 則回覆還不確定有沒有送出去，先留在待送出。下次送出之前會先確認，不會變成兩則。' }) : null
       ]) : null;
       if (res.event === 'APPROVED' && res.merge) {
         // 已送出縮成上面一列，主角換成合併的提問
@@ -4121,8 +4334,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       close.textContent = '先不要';
       actions.append(close, go);
       go.addEventListener('click', function () {
-        merging = true;
-        dialog.setAttribute('data-busy', '1');  // 開別的浮層時也不關掉這個視窗（見 closeOpenDialogs）
+        setWorking(true);
         go.disabled = true;
         close.disabled = true;
         select.disabled = true;
@@ -4131,19 +4343,18 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         result.append(h('p', { class: 'msg', text: '合併中…' }));
         var canDelete = offer.can_delete_branch !== false;
         api('/api/merge', withRound({ style: select.value, delete_branch: removeBranch.checked })).then(function (res) {
-          merging = false;
-          dialog.removeAttribute('data-busy');
+          setWorking(false);
           close.disabled = false;
           result.textContent = '';
           var done = res.merged || res.result === 'queued';
-          // 沒有收到本機服務的回應（例如合併太久、瀏覽器先放棄等待）：服務可能還在合併，不說成「連不上服務」，也不說成功或失敗
-          var unreachable = !!res.unreachable;
-          var key = unreachable ? 'unknown' : res.result;
-          var heading = (MERGE_TITLE[key] || '沒有合併').split('{base}').join(base);
+          // 說不出「確定沒有合併」的（沒收到回應、服務自己出錯）：可能還在合併，不說成功也不說失敗
+          var unsure = PageLogic.sendOutcome(res) === 'unsure';
+          var heading = (MERGE_TITLE[unsure ? 'unknown' : res.result || 'refused'] || MERGE_TITLE.unknown).split('{base}').join(base);
           title.textContent = heading;
           title.className = done ? 'good' : '';
-          if (unreachable) {
-            result.append(h('p', { text: '沒有收到本機 review 服務的回應，合併可能還在進行，或已經送出。' }), h('p', { text: '請到 Gitea 查看有沒有合併。' }));
+          if (unsure && !res.result) {
+            result.append(h('p', null, [(res.unreachable ? '沒有收到本機 review 服務的回應' : '本機的 review 服務出錯了') + '，合併可能還在進行，或已經送出。', reportThis(res)]),
+              h('p', { text: '請到 Gitea 查看有沒有合併。' }));
           } else if (res.result !== 'merged' && res.message) {
             // 服務的說明開頭和標題一樣時，只留後半句，不把同一句話寫兩次
             var rest = res.message.indexOf(heading) === 0 ? res.message.slice(heading.length).replace(/^[，。：]/, '') : res.message;
@@ -4180,6 +4391,8 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     // 焦點放在預先選好的那個結論上（瀏覽器預設會給第一個選項，按一下方向鍵就會改掉預選）
     var checkedEvent = dialog.querySelector('input[name="review-event"]:checked');
     if (checkedEvent) checkedEvent.focus();
+    if (note) say(note, 'error');
+    if (waiting) confirmSent(waiting.attempt, 0);
   }
 
   // ---- 排程預先分析 ----------------------------------------------------------------------------
@@ -4812,7 +5025,6 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
   // 側欄開著時 PR 的內容照常可以捲、可以點，不加遮罩；不登記到 overlayClosers（開「檢視」、設定、送出 review 的視窗時側欄留著）。
   var feedbackInfo = data.feedback || { available: false };
   var reportUi = null;
-  var UNREACHABLE = '連不上本機的 review 服務。你剛寫的字還在畫面上，但沒有存起來。請回到對話，重新開啟 review 頁面。';
   // 錯誤訊息下面的「回報這個錯誤」：只有沒預期到的錯誤（本機服務回 500）才有，帶上那一次的錯誤（§8.9）
   function reportThis(res) {
     if (!res || !res.error_ref || !reportUi) return null;
@@ -4841,10 +5053,9 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     var STALE = '內容在別的分頁改過了，請再確認一次。';
     var TOO_LONG = '內容太長，表單帶不了全文。請按下面的按鈕複製，貼到表單的同名欄位。';
     var TOO_SOON = '剛查過，一分鐘後可以再查。';
-    var GONE = '連不上本機的 review 服務。請回到對話，重新開啟 review 頁面。';
     var PASTE_KEYS = /Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘V' : 'Ctrl+V';
     function countsFrom(info) {
-      return { needs: info.needs || 0, shots: info.shots || 0, results: info.results || { fixed: 0, closed: 0 } };
+      return { needs: info.needs || 0, shots: info.shots || 0, pending: info.pending || 0, results: info.results || { fixed: 0, closed: 0 } };
     }
 
     // ---- 外殼：標題列（返回、標題、我的回報、關閉）與三塊內容。標題與返回跟著現在的畫面換（paintHead） ----
@@ -4885,7 +5096,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     // 正在送出、或還不確定有沒有送到：不能回去改。每次從正在送的那一份算：寫回報與我的回報各自重畫時，不會把另一邊的鎖解開
     function backLocked(name) {
       if (name === 'confirm') return PageLogic.flightHolds(flight, view.preview.id);
-      return name === 'reply' && !!(replyBusy[itemId] || (replyMsg[itemId] && PageLogic.unsureLocks(replyMsg[itemId].problem, replyMsg[itemId].again).edit));
+      return name === 'reply' && !!(replyBusy[itemId] || PageLogic.unsureLocks(replyMsg[itemId]).edit);
     }
     function paintHead() {
       var name = screen(), row = itemId ? rowOf(itemId) : null;
@@ -4897,8 +5108,8 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       mineLink.hidden = name !== 'write' && name !== 'sent';
       panel.querySelector('.rp-head').classList.toggle('has-back', !backBtn.hidden);
       var mark = PageLogic.entryMark(counts);
-      minePill.hidden = mark.kind !== 'need';
-      minePill.textContent = mark.kind === 'need' ? mark.text : '';
+      minePill.hidden = mark.kind !== 'need' && mark.kind !== 'check';
+      minePill.textContent = minePill.hidden ? '' : mark.text;
     }
     function paintPanes() {
       writePane.hidden = tab !== 'write' || onLogin();
@@ -5081,6 +5292,8 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     var conflicts = 0;     // 存檔時遇到「別的分頁改過」的次數：按「預覽公開內容」時拿它判斷這一次有沒有被換成別的內容
     var inflight = null;   // 已經送出、還沒回來的那一次存檔（關掉分頁時一起補送）
     var failures = 0;      // 存檔失敗（連不上、服務拒絕）的次數：按「預覽公開內容」時拿它判斷最後一次有沒有存起來
+    var failedSaves = [];  // 失敗的那幾次存了什麼：沒等到回應的，可能其實存進去了（PageLogic.savedAlready）
+    var saveLine = ownLine(), readLine = ownLine(), lateLine = ownLine();
     var VALUES = ['attach_error', 'shots', 'file'];
     function patchFromDirty() {
       var patch = {}, fields = {};
@@ -5101,21 +5314,31 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       inflight = patch;
       return api('/api/feedback/draft', patch).then(function (res) {
         inflight = null;
-        if (res.ok) { version = res.version; return; }
+        function putBack() { Object.keys(sent).forEach(function (key) { if (!(key in dirty)) dirty[key] = sent[key]; }); }
+        if (res.ok) { version = res.version; failedSaves = []; saveLine.clear(); return; }
+        if (res.conflict && res.draft && failedSaves.some(function (one) { return PageLogic.savedAlready(res.draft, one); })) {
+          version = res.draft.version;  // 上一次其實存進去了，不是別的分頁改的：接著把剛打的字存進去
+          failedSaves = [];
+          putBack();
+          saver.request();
+          return;
+        }
         if (res.conflict && res.draft) {
+          failedSaves = [];
           conflicts += 1;
           applyView(res.draft, true);  // 別的分頁改過：這一次不存，畫面換成最新的
           stepMessage(CONFLICT, 'note');
           return;
         }
         failures += 1;
+        failedSaves.push(patch);
         if (res.bad_file) {  // 這個檔案服務不收：拿掉它，不然之後每一次存檔都帶著它、打的字也跟著存不進去
           delete sent.file;
           if (!dirty.file) { view.file = null; paintAttached(); }
           if (Object.keys(sent).length) schedule();
         }
-        Object.keys(sent).forEach(function (key) { if (!(key in dirty)) dirty[key] = sent[key]; });
-        stepMessage(res.unreachable ? UNREACHABLE : (res.message || '剛寫的字沒有存起來。'), 'bad');
+        putBack();
+        saveLine.say(PageLogic.failText(res, 'save', '剛寫的字沒有存起來。'), 'bad', null, true);
       });
     });
     function schedule() { clearTimeout(saveTimer); saveTimer = setTimeout(saver.request, 500); }
@@ -5145,7 +5368,8 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       var current = stateReq.start();
       return api('/api/feedback/state', {}).then(function (res) {
         if (!current()) return;
-        if (!res.ok) { if (!view) renderLoadError(res); else stepMessage(res.unreachable ? UNREACHABLE : (res.message || '讀不到寫到一半的內容。'), 'bad'); return; }
+        if (!res.ok) { if (!view) renderLoadError(res); else readLine.say(PageLogic.failText(res, 'read', '讀不到寫到一半的內容。'), 'bad'); return; }
+        readLine.clear();
         if (res.contract) terms = res.contract;
         setCounts(res.entry);
         setGithub(res.github);
@@ -5153,6 +5377,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         if (saver.pending() || Object.keys(dirty).length) { return flush(); }
         if (version !== null && res.draft.version < version) return;  // 比手上的舊（晚到的回應）：不採用
         applyView(res.draft, false);
+        watchPending();
       });
     }
     function sentKey(sent) { return 'sent:' + sent.report_id + (sent.found ? ':found' : '') + (sent.shots > 0 ? ':shots' : ''); }
@@ -5172,6 +5397,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         if (next.step === 'write') { refreshStep1(next); return; }
         view = next;
         version = next.version;
+        resumePending();
         return;
       }
       var inPane = !!document.activeElement && writePane.contains(document.activeElement);
@@ -5200,7 +5426,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         input.value = plan.replace[key];
         if (focused) input.setSelectionRange(caret, caret);
       });
-      if (plan.changed) stepMessage(CONFLICT, 'note');
+      if (plan.changed) stepMessage(CONFLICT, 'note'); else paintLate();
       paintAttached();
     }
 
@@ -5220,6 +5446,30 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     function stepMessage(text, kind, actions) {
       if (!stepBox) return;
       message(stepBox, 'report-step-msg', text, kind, actions);
+    }
+    // 某一件事自己寫的那一句：情況變了就換掉或拿掉自己寫的，別件事的訊息（例如「表單沒有打開」）不動
+    function ownLine() {
+      var mine = null;
+      function shown() { return !!mine && !!stepBox && stepBox.firstChild === mine; }
+      return {
+        // over：他剛按了這件事的按鈕，或這一句比較要緊，蓋掉別的訊息
+        say: function (text, kind, actions, over) {
+          if (!stepBox || (stepBox.firstChild && !shown() && !over)) return;
+          stepMessage(text, kind, actions);
+          mine = stepBox.firstChild;
+        },
+        clear: function () { if (shown()) stepMessage(''); mine = null; }
+      };
+    }
+    // 「再按一次才做」：第一次只寫一句話問；那一句還在畫面上、而且隔一下再按（連按兩下的第二下不算），才回 true。
+    // 問過沒有就看那一句在不在，不另外記：內容一變，那一句會被清掉或重畫，自然重新問，沒有會忘記歸零的地方
+    function askFirst(box, id, text) {
+      var said = box.firstChild;
+      if (said && said.getAttribute('data-ask') === text) return PageLogic.secondPress(Number(said.getAttribute('data-at')), Date.now());
+      message(box, id, text, 'bad');
+      box.firstChild.setAttribute('data-ask', text);
+      box.firstChild.setAttribute('data-at', String(Date.now()));
+      return false;
     }
     // 現在看到的那一頁的訊息區（帳號、剪貼簿這類兩邊都有的動作用）
     function tell(text, kind, actions) { if (tab === 'mine') mineMessage(text, kind, actions); else stepMessage(text, kind, actions); }
@@ -5247,7 +5497,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     function focusById(id) { var node = document.getElementById(id); if (node) node.focus({ preventScroll: false }); }
     function renderLoadError(res) {
       writePane.textContent = '';
-      writePane.append(h('div', { class: 'rp-body' }, h('p', { class: 'rp-bad', role: 'alert', text: res.unreachable ? GONE : (res.message || '讀不到寫到一半的內容。') })));
+      writePane.append(h('div', { class: 'rp-body' }, h('p', { class: 'rp-bad', role: 'alert', text: PageLogic.failText(res, 'read', '讀不到寫到一半的內容。') })));
     }
     function renderWrite() {
       closeMenu();
@@ -5258,7 +5508,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         if (view.step === 'confirm' && view.preview) renderConfirm();
         else if (view.step === 'sent' && view.sent) renderSent();
         else renderStep1();
-        if (lateNote && stepBox && !stepBox.firstChild) stepMessage(lateNote.text, lateNote.kind);
+        paintLate();
       }
       paintPanes();
     }
@@ -5347,7 +5597,10 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
           chips.push(add);
         }
       }
-      attachedBox.append(h('div', { class: 'rp-with' }, [h('div', { class: 'rp-label', text: '會一起附上' }), h('div', { class: 'rp-chips' }, chips)]));
+      // 不知道錯誤是哪個 PR 的：裡面的名稱認不出來，所以不自己附上；他要附也先說清楚
+      var unknown = view.error && !view.error.known ? h('p', { class: 'rp-quiet', text: '不知道最近的錯誤是哪個 PR 的，裡面的名稱可能沒有換成代稱。'
+        + (view.attach_error ? '預覽時請自己看一次。' : '所以沒有自動附上。') }) : null;
+      attachedBox.append(h('div', { class: 'rp-with' }, [h('div', { class: 'rp-label', text: '會一起附上' }), h('div', { class: 'rp-chips' }, chips), unknown]));
       if (focusedId) focusById(focusedId);
     }
     function markMissing(key) {
@@ -5391,7 +5644,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         if (res.ok) { showPreview(res.preview, res.version); if (tab === 'write' && !onLogin()) focusHead(); return; }
         if (res.missing && res.missing.length) { markMissing(res.missing[0]); return; }
         if (res.conflict && res.draft) { applyView(res.draft, true); stepMessage(CONFLICT, 'note'); return; }
-        stepMessage(res.unreachable ? UNREACHABLE : (res.message || '還沒有產生預覽。你寫的內容還在，請再按一次。'), 'bad');
+        stepMessage(PageLogic.failText(res, 'act', '還沒有產生預覽。你寫的內容還在，請再按一次。'), 'bad');
       });
     }
     function showPreview(preview, nextVersion) {
@@ -5405,7 +5658,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     function handleStale(res, fallback) {
       if (res.preview) { showPreview(res.preview, res.version); stepMessage(STALE, 'bad'); return; }
       if (res.stale) { loadState().then(function () { stepMessage(STALE, 'bad'); }); return; }
-      stepMessage(res.unreachable ? UNREACHABLE : (res.message || fallback), 'bad');
+      stepMessage(PageLogic.failText(res, 'act', fallback), 'bad');
     }
     // 「換成代稱的名稱」：每一項寫出原本的名稱（只有他自己看得到），可以改回來、再換回去。憑證不寫、也不能改回來
     function nameRow(row, onToggle) {
@@ -5460,6 +5713,8 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       ]);
       var body = h('div', { class: 'rp-body' }, [
         loginSaid ? h('p', { class: 'rp-line ok', id: 'report-login-said', role: 'status' }, [icon('check', 18, 2.5), h('b', { text: loginSaid })]) : null,
+        // 寫的時候看過的 PR，紀錄已經清掉了：裡面的名稱認不出來，只能靠他自己看
+        p.gone ? h('p', { class: 'rp-warn', text: '寫這一則時看過的 ' + p.gone + ' 個 PR 已經清掉紀錄，它們的名稱不會自動換成代稱。請自己再看一次。' }) : null,
         card, nameRows(p.rows || [], toggleName)
       ]);
       stepBox = h('div', { class: 'rp-msgs' });
@@ -5486,6 +5741,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         stepBox, actions]));
       paintAccount();
       if (PageLogic.flightState(flight, p.id)) paintFlight();
+      resumePending();
     }
     function backToWrite(node) {
       lateNote = null;
@@ -5497,12 +5753,13 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         loginSaid = '';
         if (res.ok && res.draft) { applyView(res.draft, true); if (inputs.title && tab === 'write') inputs.title.focus(); return; }
         if (res.conflict && res.draft) { applyView(res.draft, true); stepMessage(CONFLICT, 'note'); return; }
-        stepMessage(res.unreachable ? UNREACHABLE : (res.message || '沒有回去，請再按一次。'), 'bad');
+        stepMessage(PageLogic.failText(res, 'act', '沒有回去，請再按一次。'), 'bad');
       });
     }
-    // 一次只切換一列：切換之後編號就變了，第二列帶著舊的編號會被當成「別的分頁改過」
+    // 一次只切換一列：切換之後編號就變了，第二列帶著舊的編號會被當成「別的分頁改過」。
+    // 送出與複製也先不能按：這時候送，送的不是眼前這一份（甚至是他剛決定不公開的那個字）
     function lockToggles(scope, on) {
-      Array.prototype.forEach.call(scope.querySelectorAll('button[data-key]'), function (b) { setBusy(b, on); });
+      Array.prototype.forEach.call(scope.querySelectorAll('button[data-key], button[data-send]'), function (b) { setBusy(b, on); });
     }
     function toggleName(key) {
       lockToggles(writePane, true);
@@ -5518,7 +5775,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
           if (again) again.focus({ preventScroll: true });
           return;
         }
-        lockToggles(writePane, false);
+        paintLocks(writePane, flightMade());
         handleStale(res, '沒有改成，請再按一次。');
       });
     }
@@ -5546,125 +5803,153 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       moveShots(sent.report_id, pics);
       renderWrite();
     }
-    function sendNow(node) {
-      var p = view.preview;
-      var target = formTarget(p.id);
-      var win = openNamed(target);
-      setBusy(node, true);
-      var current = actionReq.start();
-      api('/api/feedback/send', { preview: p.id, shots: shotsMeant() }).then(function (res) {
-        if (!res.ok) {
-          closeIfBlank(win);
-          setBusy(node, false);
-          if (!current()) return;
-          if (res.preview) { showPreview(res.preview, res.version); stepMessage(res.message || STALE, 'bad'); return; }
-          if (res.problem === 'unsure') { stillUnsure(res, p.id, 0); return; }  // 可能已經直接送出去了：開表單會變成兩則
-          handleStale(res, '還沒有送出。你寫的內容還在，請再按一次。');
-          return;
-        }
-        var opened = false;
-        if (!res.url) { closeIfBlank(win); opened = true; }  // 已經直接送出去了，沒有表單要開
-        else if (win) { try { win.location.replace(res.url); opened = true; } catch (err) { opened = false; } }
-        if (!current()) return;
-        if (res.kept) { loadState().then(function () { stepMessage('已經送出了。後來改的內容還在，會是下一則。', 'note'); }); return; }
-        hideLogin();
-        showSent(res.sent, res.version);
-        if (!opened) stepMessage('表單沒有打開：瀏覽器擋下了新分頁。', 'note', [outLink('打開表單', res.url, '', target)]);
-        focusHead();
-      });
-    }
-    // 登入的人直接送出。check：上一次沒等到回應，只查有沒有送出去。重複按不會多開一則（服務用預覽的編號認）
+    // 登入的人直接送出、到表單送出都經過 dispatch。重複按不會多開一則（服務用預覽的編號認）
     var CHECK_EVERY = 8000, CHECK_TIMES = 5;
+    var PENDING_CHECK = '這一則送出過，還不確定有沒有送到，正在確認。';
+    var PENDING_WRITE = '這一則送出過，還不確定有沒有送到。再送之前會先確認，不會變成兩則。';
     var checkTimer = null;
-    function lockStep(on) {
-      Array.prototype.forEach.call(writePane.querySelectorAll('button'), function (b) { setBusy(b, on); });
-      paintHead();
-    }
+    var flight = null;  // 正在送、或還不確定有沒有送到的那一份：{ id, busy, text } 或 { id, made（PageLogic.sendResult）, times }
+    var lateNote = null;  // 結果回來時已經在寫別的：{ id, name, made, text, kind }。畫面跟著換也留著這一句，直到使用者自己再往下走
+    var shownAs = '';   // 預覽那一步寫的是用哪個帳號送：別的視窗換了登入的帳號時，服務比對不上就不送
     // 現在這一塊有沒有焦點：here 有、none 焦點掉到頁面上、elsewhere 在別的地方（可能正在打字）
     function focusIn(box) {
       var active = document.activeElement;
       if (box && active && box.contains(active)) return 'here';
       return !active || active === document.body ? 'none' : 'elsewhere';
     }
-    var flight = null;  // 正在送、或還不確定有沒有送到的那一份：{ id, busy, text } 或 { id, res, again, times }
-    var lateNote = null;  // 送出的結果回來時已經在寫別的：畫面跟著換也留著這一句，直到使用者自己再往下走
-    var shownAs = '';   // 預覽那一步寫的是用哪個帳號送：別的視窗換了登入的帳號時，服務比對不上就不送
-    // 還不確定有沒有送出去：會自己再查的時候每 8 秒查一次，這段時間不能送也不能改
-    function stillUnsure(res, previewId, times) {
-      var plan = PageLogic.checkPlan(res, times, CHECK_TIMES);
-      res.message = plan.message;
-      flight = { id: previewId, res: res, again: plan.again && !!github, times: times };
-      paintFlight();
+    function lockStep(on) {
+      Array.prototype.forEach.call(writePane.querySelectorAll('button'), function (b) { setBusy(b, on); });
+      paintHead();
     }
-    // 把正在送、或還不確定的樣子畫到現在的預覽上。這一步可能重畫過（登出、換了帳號），所以每次都照 flight 畫
-    function paintFlight() {
+    // 送出、複製與換代稱現在能不能按：照這一份的結果算（made 是 PageLogic.sendResult 的結果，沒有在等就是 null）
+    function paintLocks(pane, made) {
+      var locks = PageLogic.unsureLocks(made);
+      Array.prototype.forEach.call(pane.querySelectorAll('button[data-send]'), function (b) { setBusy(b, false); b.disabled = locks.send; });
+      Array.prototype.forEach.call(pane.querySelectorAll('button[data-key]'), function (b) { setBusy(b, false); b.disabled = locks.edit; });
+      paintHead();
+    }
+    function flightMade() { return onPreview() && PageLogic.flightState(flight, view.preview.id) === 'unsure' ? flight.made : null; }
+    // 把正在送、或還不確定的樣子畫到現在的預覽上。這一步可能重畫過（登出、換了帳號），所以每次都照 flight 畫。
+    // 還不確定、而且會自己再問的，wait 毫秒之後再問一次；這段時間不能送也不能改
+    function paintFlight(wait) {
       var mine = flight;
       clearTimeout(checkTimer);
       if (mine.busy) { stepMessage(mine.text, 'note'); lockStep(true); return; }
-      showProblem(mine.res);
-      var locks = PageLogic.unsureLocks(mine.res.problem, mine.again);
-      Array.prototype.forEach.call(writePane.querySelectorAll('button[data-send]'), function (b) { b.disabled = locks.send; });
-      Array.prototype.forEach.call(writePane.querySelectorAll('button[data-key]'), function (b) { b.disabled = locks.edit; });
-      paintHead();
-      if (!mine.again) return;
-      checkTimer = setTimeout(function () {
-        if (flight === mine && view && view.preview && PageLogic.flightState(mine, view.preview.id)) sendDirect(true, mine.times + 1);
-      }, CHECK_EVERY);
+      showProblem(mine.made);
+      paintLocks(writePane, mine.made);
+      if (!mine.made.again) return;
+      checkTimer = setTimeout(function () { if (flight === mine) sendDirect(true, mine.times + 1); }, wait === undefined ? CHECK_EVERY : wait);
     }
+    // 不用他按就接著確認的兩種時候：服務說這一則送出過、還不知道結果（別的分頁送的、重新整理過、送的是改之前的那一份）；
+    // 這一頁問到不再問了，服務那邊後來有結果
+    function resumePending() {
+      if (!onPreview()) return;
+      var now = PageLogic.flightState(flight, view.preview.id), stuck = now === 'unsure' && !flight.made.again;
+      if (now ? !stuck || view.pending : !view.pending) return;
+      flight = { id: view.preview.id, made: { outcome: 'unsure', problem: 'unsure', message: PENDING_CHECK, again: true }, times: 0 };
+      paintFlight(0);
+    }
+    function onPreview(id) { return !!view && view.step === 'confirm' && !!view.preview && (!id || view.preview.id === id); }
+    // 按下去的那一顆可能是上一個畫面留下來的（預覽在別的分頁改掉了、或還不確定有沒有送到）：不能送的時候說原因，不要沒反應
+    function canSend(check) {
+      if (serviceIsOld()) { stepMessage(OLD_SERVICE, 'bad'); return false; }
+      if (onPreview()) {
+        var now = PageLogic.flightState(flight, view.preview.id);
+        return check ? now !== 'busy' : !now;
+      }
+      loadState().then(function () { stepMessage(STALE, 'bad'); });
+      return false;
+    }
+    function sendNow() {
+      if (!canSend(false)) return;
+      var win = openNamed(formTarget(view.preview.id));  // 要在按下的那一刻就開，等服務回應再開會被瀏覽器擋下
+      dispatch('/api/feedback/send', {}, '正在打開表單…', 0, win);
+    }
+    // check：上一次沒等到回應，只查有沒有送出去。times：這是自己再問的第幾次（按下去的那一次沒有）
     function sendDirect(check, times) {
-      if (!view || view.step !== 'confirm' || !view.preview) return;
+      if (times ? !onPreview() : !canSend(check)) return;
+      var text = !check ? '正在送出…' : times && flight && flight.made ? flight.made.message : '正在確認有沒有送出去…';
+      dispatch('/api/feedback/submit', { check: !!check, as: shownAs }, text, times || 0, null);
+    }
+    // 按下去就鎖住這一步，回來的結果照 PageLogic.sendResult 分三種。win 是為了表單先開好的空白分頁
+    function dispatch(path, payload, text, times, win) {
+      var p = view.preview, shots = pics.slice();  // 跟著這一份走的圖：等的時候換了草稿，也不會算到別則去
       lateNote = null;
-      var p = view.preview;
       clearTimeout(checkTimer);
       closeMenu();
       loginSaid = '';  // 按下去之後，上面那句「還沒有送出」就不一定對了
       var told = document.getElementById('report-login-said');
       if (told) told.remove();
       var keep = PageLogic.mayMoveFocus(focusIn(writePane), !times);
-      var text = !check ? '正在送出…' : times && flight && flight.res ? flight.res.message : '正在確認有沒有送出去…';
       var mine = flight = { id: p.id, busy: true, text: text };
       if (!times) stepMessage(text, 'note');
       lockStep(true);
       if (keep && !times) focusById('report-step-msg');  // 按下去的那一顆不能按了：焦點留在這一步裡
       var current = actionReq.start();
-      var shots = pics.slice(), named = p.title;  // 跟著這一份走的圖：等的時候換了草稿，也不會算到別則去
-      api('/api/feedback/submit', { preview: p.id, check: !!check, as: shownAs, shots: shotsMeant() }).then(function (res) {
+      payload.preview = p.id;
+      payload.shots = shotsMeant();
+      api(path, payload).then(function (res) {
+        var made = PageLogic.sendResult(res, times, CHECK_TIMES, 'GitHub'), sent = made.outcome === 'sent', opened = true;
+        // 已經直接送出去了的話沒有網址，沒有表單要開
+        if (win && sent && res.url) { try { win.location.replace(res.url); } catch (err) { opened = false; } } else closeIfBlank(win);
+        if (path === '/api/feedback/send' && sent && res.url && !win) opened = false;
         github = PageLogic.newerGithub(github, res.github);
         paintAccount();
         if (flight === mine) flight = null;
-        if (res.ok) moveShots(res.report_id, shots);
-        if (!current()) {  // 等的時候已經在寫別的了：結果還是要說，不然他會以為沒有送出去而再送一次
-          lateNote = { text: '「' + named + '」' + (res.ok ? '已經送出了。' : '還沒有送出：' + (res.unreachable ? UNREACHABLE : res.message || '請再送一次。')),
-                       kind: res.ok ? 'note' : 'bad' };
-          tell(lateNote.text, lateNote.kind);
-          paintHead();
-          loadStatus(false, false);
-          return;
-        }
+        if (sent && (res.report_id || res.sent)) moveShots(res.report_id || res.sent.report_id, shots);
+        if (!current() || !onPreview(p.id)) { tellLate(p, made, sent && res.sent && !res.sent.found); return; }
         keep = PageLogic.mayMoveFocus(focusIn(writePane), false);
         lockStep(false);
-        if (res.ok) {
+        view.pending = made.outcome === 'unsure' ? { same: true } : null;
+        if (made.outcome === 'unsure') { flight = { id: p.id, made: made, times: times }; paintFlight(); return; }
+        if (sent) {
           if (res.kept) {  // 等 GitHub 的時候，別的分頁又改了內容：那一份是下一則，不能清掉
             loadState().then(function () { stepMessage('已經送出了。後來改的內容還在，會是下一則。', 'note'); });
           } else {
+            hideLogin();
             showSent(res.sent, res.version);
-            announcer.textContent = res.sent.shots > 0 ? '文字已經送出了，還差截圖。' : '送出了。';
-            if (keep) focusHead();
+            if (!opened) stepMessage('表單沒有打開：瀏覽器擋下了新分頁。', 'note', [outLink('打開表單', res.url, '', formTarget(p.id))]);
+            if (res.sent.found) announcer.textContent = res.sent.shots > 0 ? '文字已經送出了，還差截圖。' : '送出了。';
+            if (keep || !res.sent.found) focusHead();
           }
           loadStatus(false, false);
           return;
         }
         if (res.preview) { showPreview(res.preview, res.version); stepMessage(res.message || STALE, 'bad'); return; }
-        if (!res.problem) { handleStale(res, '還沒有送出。你寫的內容還在，請再按一次。'); return; }
-        if (res.problem === 'unsure') { stillUnsure(res, p.id, times || 0); return; }
-        if (res.problem === 'expired' || res.problem === 'account') { if (view.step !== 'write') renderWrite(); }  // 帳號與按鈕跟著變
-        showProblem(res);
+        if (!made.problem) { handleStale(res, '沒有送出。你寫的內容還在，請再按一次。'); return; }
+        if (made.problem === 'expired' || made.problem === 'account') renderWrite();  // 帳號與按鈕跟著變
+        showProblem(made);
         if (keep) focusById('report-step-msg');
       });
     }
-    function showProblem(res) {
-      var plan = PageLogic.problemActions(res.problem, false, !(github && github.login));
-      var made = {
+    // 結果回來時已經在寫別的了：還是要說，不然他會以為沒有送出去而再送一次。form：打開的是表單，還要他在 GitHub 上按
+    function tellLate(p, made, form) {
+      var said = form ? { text: '「' + p.title + '」的表單打開了，在 GitHub 上按送出才算送出。', kind: 'note' } : PageLogic.lateWords(p.title, made);
+      lateNote = { id: (p.fields || {}).report_id, name: p.title, made: made, text: said.text, kind: said.kind };
+      sayLate(said);
+      paintHead();
+      loadStatus(false, false);
+    }
+    function sayLate(said) { if (tab === 'mine') mineMessage(said.text, said.kind); else lateLine.say(said.text, said.kind, null, true); }
+    // 寫回報那一頁：晚到的結果，或這一則其實送出過
+    function paintLate() {
+      if (lateNote) lateLine.say(lateNote.text, lateNote.kind);
+      else if (view.pending && view.step === 'write') lateLine.say(PENDING_WRITE, 'note');
+      else lateLine.clear();
+    }
+    // 晚到的那一則後來有結果了：把「還不確定」換掉。清單上沒有它、或還沒出現在 GitHub 上，就是沒有送到
+    function followLate() {
+      if (!lateNote || lateNote.made.outcome !== 'unsure') return;
+      var row = rowOf(lateNote.id);
+      if (row && row.key === 'pending') return;
+      var made = !row || row.key === 'not_found' ? { outcome: 'not_sent', message: '沒有送出去，可以再送一次。' } : { outcome: 'sent' };
+      var said = PageLogic.lateWords(lateNote.name, made);
+      lateNote = { id: lateNote.id, name: lateNote.name, made: made, text: said.text, kind: said.kind };
+      if (view) paintLate();
+    }
+    function showProblem(made) {
+      var plan = PageLogic.problemActions(made.problem, false, !(github && github.login));
+      var acts = {
         check: ['再確認一次', function () { sendDirect(true); }], form: ['改用 GitHub 的表單', sendNow],
         swap: ['換一個 GitHub 帳號', function (node) { startLogin({ swap: true }, node, function (text) { stepMessage(text, 'bad'); }); }]
       };
@@ -5673,7 +5958,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         direct.className = plan.blocked ? 'rp-btn' : 'rp-btn main';
         if (plan.retry) direct.textContent = '再送一次';
       }
-      stepMessage(res.message, res.problem === 'unsure' ? 'note' : 'bad', plan.actions.map(function (name) { return button(made[name][0], 'rp-text', made[name][1]); }));
+      stepMessage(made.message, made.outcome === 'unsure' ? 'note' : 'bad', plan.actions.map(function (name) { return button(acts[name][0], 'rp-text', acts[name][1]); }));
     }
 
     // ---- 登入 GitHub、換帳號（§5）：服務去問 GitHub，頁面只看得到驗證碼、進度與帳號名稱 ----
@@ -5692,7 +5977,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       api('/api/feedback/login', { renew: !!how.renew, 'switch': !!(how.swap || (github && github.switching)) }).then(function (res) {
         setBusy(node, false);
         if (!current()) return;
-        if (!res.ok) { github = PageLogic.newerGithub(github, res.github); fail(res.unreachable ? UNREACHABLE : (res.message || '還沒有拿到驗證碼，請再按一次。')); return; }
+        if (!res.ok) { github = PageLogic.newerGithub(github, res.github); fail(PageLogic.failText(res, 'act', '還沒有拿到驗證碼，請再按一次。')); return; }
         if (!loginShowing) { loginWay = how.swap || how.renew === 'managed' ? 'private' : 'plain'; loginFrom = from; }
         if (how.renew === 'managed') loginWay = 'private';
         if (panel.hidden) { github = PageLogic.newerGithub(github, res.github); return; }  // 等的時候關掉側欄了：再打開時看得到這一組
@@ -5761,7 +6046,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       var current = loginReq.start();
       api('/api/feedback/login/poll', {}).then(function (res) {
         if (!current() || !loginShowing) return;
-        if (!res.ok) { pollFailed = true; loginSay(res.unreachable ? UNREACHABLE : (res.message || ''), 'bad'); schedulePoll('waiting'); return; }
+        if (!res.ok) { pollFailed = true; loginSay(PageLogic.failText(res, 'read', ''), 'bad'); schedulePoll('waiting'); return; }
         if (pollFailed) { pollFailed = false; loginSay(''); }  // 又問得到了：剛才那一句不留著
         setGithub(res.github);
       });
@@ -5777,7 +6062,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       // 剛好在這時候登入完成的，照登入完成算：服務回什麼就顯示什麼
       return api('/api/feedback/login/cancel', {}).then(function (res) {
         leaving = false;
-        if (!res.ok) return;
+        if (!res.ok) { tell(PageLogic.failText(res, 'act', '沒有取消登入，請再按一次。'), 'bad'); return; }
         var end = PageLogic.loginEnd(from, res.github);
         setGithub(res.github);
         if (end !== 'gone') tell(PageLogic.loginNote(end, github.login, false), 'note');
@@ -5943,7 +6228,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       loginReq.start();
       api('/api/feedback/logout', {}).then(function (res) {
         setBusy(node, false);
-        if (!res.ok) { tell(res.unreachable ? UNREACHABLE : (res.message || '沒有登出，請再按一次。'), 'bad'); return; }
+        if (!res.ok) { tell(PageLogic.failText(res, 'act', '沒有登出，請再按一次。'), 'bad'); return; }
         setGithub(res.github);
         tell('已經登出，這台電腦上的登入刪掉了。要連 GitHub 上的授權也收回：', 'note', [outLink('打開 GitHub 的授權清單', github.revoke_url)]);
         focusHead();
@@ -6113,23 +6398,20 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     }
     // 不釋放 bitmap：已經在清單裡的圖取消之後還要用。釋放由打開它的那一段（takeFiles）與「拿掉」負責
     function editShot(bitmap, before, done, closed) {
-      var boxes = before.slice(), picked = -1, from = null, draft = null, asked = 0, history = [];
+      var boxes = before.slice(), picked = -1, from = null, draft = null, history = [];
       var canvas = h('canvas', { class: 'rp-draw', tabindex: '0', role: 'application', 'aria-label': '截圖', 'aria-describedby': 'report-shot-keys' });
       canvas.width = bitmap.width;
       canvas.height = bitmap.height;
       var pen = canvas.getContext('2d');
       var said = h('div', { class: 'rp-msgs' }), spoken = h('span', { class: 'sr-only', 'aria-live': 'polite' });
       var undo = button('復原', 'rp-btn small', function () {
-        if (!history.length) return;
-        boxes = history.pop();
-        picked = -1;
-        draw();
+        if (history.length) show(history.pop(), -1);
       });
       undo.prepend(icon('undo', 16));
       var use = button('用這一張', 'rp-btn main', finish);
       use.addEventListener('keydown', function (ev) { if (ev.repeat) ev.preventDefault(); });  // 按住不放不算再按一次
       var stop = iconButton('close', '關閉');
-      stop.addEventListener('click', function () { dialog.close(); });
+      stop.addEventListener('click', leave);
       var dialog = h('dialog', { class: 'rp-shot', 'aria-labelledby': 'report-shot-head' }, [
         h('div', { class: 'rp-head' }, [h('h2', { id: 'report-shot-head', text: '這張截圖會公開' }), undo, stop]),
         h('div', { class: 'stage' }, canvas),
@@ -6152,7 +6434,9 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         }
         undo.disabled = !history.length;
       }
-      function change(next, at) { history.push(boxes); boxes = next; picked = at; asked = 0; message(said, 'report-shot-msg', ''); draw(); }
+      // 塗的內容只從這裡換：上面那一句提醒說的是換之前的樣子，一起拿掉（askFirst 會重新問）
+      function show(next, at) { boxes = next; picked = at; message(said, 'report-shot-msg', ''); draw(); }
+      function change(next, at) { history.push(boxes); show(next, at); }
       function point(ev) {
         var rect = canvas.getBoundingClientRect();
         return { x: (ev.clientX - rect.left) * canvas.width / rect.width, y: (ev.clientY - rect.top) * canvas.height / rect.height };
@@ -6203,12 +6487,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         change(boxes.map(function (box, index) { return index === at ? next : box; }), at);
       });
       function finish() {
-        // 沒塗就要用：先問一句，再按一次才用
-        if (!boxes.length && !PageLogic.secondPress(asked, Date.now())) {
-          asked = asked || Date.now();
-          message(said, 'report-shot-msg', '沒有要塗掉的地方嗎？確定沒有，再按一次「用這一張」。', 'bad');
-          return;
-        }
+        if (!boxes.length && !askFirst(said, 'report-shot-msg', '沒有要塗掉的地方嗎？確定沒有，再按一次「用這一張」。')) return;
         setBusy(use, true);
         encodeShot(bitmap, boxes, 1).then(function (shot) {
           if (!dialog.open) return;  // 等的時候按了取消
@@ -6216,14 +6495,13 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
           dialog.close();
         }, function () { setBusy(use, false); message(said, 'report-shot-msg', '沒有存成圖，請再按一次。', 'bad'); });
       }
-      var back = document.activeElement, warned = false;
-      // 塗到一半按到 Esc：先說一聲，再按一次才丟掉
-      dialog.addEventListener('cancel', function (ev) {
-        if (!history.length || warned) return;
-        ev.preventDefault();
-        warned = true;
-        message(said, 'report-shot-msg', '塗好的還沒有存。再按一次 Esc 就不要了。', 'bad');
-      });
+      // Esc 與右上角的「關閉」：塗的和打開時不一樣就先問。「取消」說的就是不要了，直接關
+      function leave() {
+        if (JSON.stringify(boxes) !== JSON.stringify(before) && !askFirst(said, 'report-shot-msg', '塗好的還沒有存。再關一次就不要了。')) return;
+        dialog.close();
+      }
+      var back = document.activeElement;
+      onEscape(dialog, leave);
       dialog.addEventListener('close', function () {
         dialog.remove();
         if (back && back.isConnected) back.focus({ preventScroll: true }); else focusAdd();
@@ -6270,7 +6548,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       api('/api/feedback/draft', { reset: true, base: version }).then(function (res) {
         if (!current()) return;
         if ((res.ok || res.conflict) && res.draft) { applyView(res.draft, true); if (inputs.title && tab === 'write') inputs.title.focus(); return; }
-        stepMessage(res.unreachable ? UNREACHABLE : (res.message || '沒有清掉，請再按一次。'), 'bad');
+        stepMessage(PageLogic.failText(res, 'act', '沒有清掉，請再按一次。'), 'bad');
       });
     }
     function unsend(reportId, node) {
@@ -6287,7 +6565,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
           return;
         }
         if (res.conflict && res.draft) { applyView(res.draft, true); stepMessage(CONFLICT, 'note'); return; }
-        stepMessage(res.unreachable ? UNREACHABLE : (res.message || '沒有回去，請再按一次。'), 'bad');
+        stepMessage(PageLogic.failText(res, 'act', '沒有回去，請再按一次。'), 'bad');
       });
     }
     // 查那一則送出了沒：分頁重新看得見、打開側欄、按「我送出了，查一次」時查。不一直輪詢：剛查過、沒查成、或他說送出了
@@ -6295,20 +6573,22 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     var sentReq = PageLogic.latestOnly();
     var sentTimer = null;
     var SENT_CHECKS = 3;
-    var sentPlan = {};  // 現在等的那一則：{ id, asked: 按過「我送出了」, left: 還可以自己再查幾次, said: 畫面上由這裡寫的那一句 }
+    var sentLine = ownLine();
+    var sentPlan = {};  // 現在等的那一則：{ id, asked: 按過「我送出了」, left: 還可以自己再查幾次 }
     function awaiting() { return view && view.step === 'sent' && view.sent && !view.sent.found ? view.sent.report_id : null; }
     // why：true 是他按的、false 是切回來或打開側欄、'timer' 是時間到了自己查
     function checkSent(why) {
       var id = awaiting();
       clearTimeout(sentTimer);
       if (!id) return;
-      if (sentPlan.id !== id) sentPlan = { id: id, asked: false, left: 0, said: null };
+      if (sentPlan.id !== id) sentPlan = { id: id, asked: false, left: 0 };
       var plan = sentPlan, current = sentReq.start();
       if (why === true) { plan.asked = true; plan.left = SENT_CHECKS; }
       else if (why === 'timer') plan.left -= 1;
       else plan.left = Math.max(plan.left, 1);
+      // 不是他按的那幾次，不蓋掉別的訊息（例如「表單沒有打開」）
       if (why === true) {  // 最久要等十秒：馬上說在查，也不讓他連按
-        saySent('正在查…', 'note');
+        sentLine.say('正在查…', 'note', null, true);
         busySent(true);
         focusById('report-step-msg');
       }
@@ -6321,12 +6601,12 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         if (awaiting() !== id) return;
         if (!res || !res.ok) {
           var gone = !res || res.unreachable;
-          if (gone || plan.asked) saySent(gone ? UNREACHABLE : (res.message || '沒有查成，請再按一次。'), 'bad');
+          if (gone || plan.asked) sentLine.say(PageLogic.failText(res || { unreachable: true }, 'read', '沒有查成，請再按一次。'), 'bad', null, why === true);
           return;
         }
         var made = PageLogic.sentCheck(res, Date.now(), plan.asked, plan.left);
         // 沒查成的時候不用在這裡等：先寫下一則，這一則之後在「我的回報」看得到
-        saySent(made.text, made.failed ? 'bad' : 'note', made.failed ? [button('先寫下一則', 'rp-text', resetDraft)] : null);
+        sentLine.say(made.text, made.failed ? 'bad' : 'note', made.failed ? [button('先寫下一則', 'rp-text', resetDraft)] : null, why === true);
         if (made.wait) sentTimer = setTimeout(function () { sentLater(id); }, made.wait * 1000);
       });
     }
@@ -6337,13 +6617,6 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     function busySent(on) {
       var node = writePane.querySelector(sameKey('sent-check'));
       if (node) setBusy(node, on);
-    }
-    // 不是他按的那幾次，不蓋掉別的訊息（例如「表單沒有打開」）；自己寫的那一句，情況變了就換掉或拿掉
-    function saySent(text, kind, actions) {
-      var now = stepBox && stepBox.firstChild;
-      if (now && now !== sentPlan.said && !sentPlan.asked) return;
-      stepMessage(text, kind, actions);
-      sentPlan.said = stepBox && stepBox.firstChild;
     }
 
     // ---- 複製（只認預覽的編號）：按下的那一刻就要開始寫剪貼簿（Safari 要求），內容等服務確認過再放進去 ----
@@ -6495,7 +6768,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         if (!current()) return;
         shotWait = res.wait || (res.unreachable ? 30 : 10);
         if (res.ok && res.done) { shotsOver(id, res, '截圖貼好了。'); return; }
-        var state = pasted[id] = pasted[id] || { copied: [] }, text = res.ok ? '' : res.unreachable ? UNREACHABLE : res.message || '';
+        var state = pasted[id] = pasted[id] || { copied: [] }, text = res.ok ? '' : PageLogic.failText(res, 'read', '');
         if (res.ok && typeof res.left === 'number' && res.left < shotsLeft(id)) text = '還差 ' + res.left + ' 張。';
         // 又查得到了：剛才「查不到」的那一句不留著。只拿掉那一句，「還差 1 張」「已複製」照舊；
         // skipped 是離上一次太近、沒有真的去查，不算又查得到了
@@ -6518,15 +6791,18 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       api('/api/feedback/shots/drop', { report: id }).then(function (res) {
         setBusy(node, false);
         if (res.ok) { shotsOver(id, res, '不放截圖了。'); return; }
-        tell(res.unreachable ? UNREACHABLE : (res.message || '沒有改成，請再按一次。'), 'bad');
+        tell(PageLogic.failText(res, 'act', '沒有改成，請再按一次。'), 'bad');
         watchShots();
       });
+    }
+    function freeShots(id) {
+      (sentShots[id] || []).forEach(function (shot) { shot.bitmap.close(); });
+      delete sentShots[id];
     }
     // 圖的事結束了：貼好了，或不放了。那一則不再提醒，記憶體裡的圖也放掉
     function shotsOver(id, res, said) {
       var here = shotsId() === id && !panel.hidden, move = here && focusIn(panel) !== 'elsewhere';
-      (sentShots[id] || []).forEach(function (shot) { shot.bitmap.close(); });
-      delete sentShots[id];
+      freeShots(id);
       delete pasted[id];
       var row = rowOf(id);
       if (row) row.shots = 0;
@@ -6543,17 +6819,35 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
 
     // ---- 我的回報（A3、A4、D6） ----
     var statusRes = null, statusLoading = false;
+    var statusFailed = ''; // 最後一次沒有讀到的原因；讀到了就是空的
+    var pendingTimer = null, PENDING_EVERY = 65000, PENDING_TIMES = 10, pendingLeft = PENDING_TIMES;
     var mineShown = '';    // 畫面上現在是什麼：沒有變就不重畫，正在打的回覆（尤其是輸入法選字中）才不會被打斷
     var mineBox = null;    // 按鈕上方的訊息
     var mineSaid = null;   // 那裡寫著什麼：重畫之後放回去，換畫面就清掉
-    var mineNote = '';     // 清單最後一行臨時的說明
+    var mineNote = '', noteTimer = null;  // 清單最後一行臨時的說明：下一次讀取、或過了一分鐘就拿掉
     var replyText = {}, replyPreview = {}, replyMsg = {}, replyReq = {}, replyMore = {}, replyBusy = {}, replyTimer = {}, replyAs = {};
     // 回覆的每一次動作一個號碼：回來時號碼不是最新的就不採用（例如切換代稱還在路上時按了返回）
     function replyTicket(id) { replyReq[id] = (replyReq[id] || 0) + 1; return replyReq[id]; }
+    // 清單讀到了：那一則不在了（移除過），或已經結束、不用再貼圖，就把還留在這一頁的圖與回覆放掉，離開時不用再問。
+    // 剛送出、清單上還沒有的那一則留著
+    function letGo() {
+      var here = view && view.sent && view.sent.report_id;
+      Object.keys(sentShots).concat(Object.keys(replyText)).forEach(function (id) {
+        var row = rowOf(id);
+        if (row ? row.key !== 'fixed' && row.key !== 'closed' : id === here) return;
+        freeShots(id);
+        if (!row) delete replyText[id];
+      });
+    }
     function rowOf(id) { return ((statusRes && statusRes.reports) || []).filter(function (row) { return row.id === id; })[0] || null; }
     function mineMessage(text, kind, actions) {
       mineSaid = text ? { text: text, kind: kind, actions: actions } : null;
       if (mineBox) message(mineBox, 'report-mine-msg', text, kind, actions);
+    }
+    // 某一則的動作回來時，他可能已經離開那一則了：一樣要說，加上是哪一則的
+    function tellAbout(row, text, kind, actions) {
+      if (tab === 'mine' && itemId === row.id) { mineMessage(text, kind, actions); return; }
+      tell('「' + (row.title || '沒有標題') + '」：' + text, kind, actions);
     }
     function openItem(id) {
       var row = id ? rowOf(id) : null, from = itemId;
@@ -6569,17 +6863,32 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     function loadStatus(force, fromButton) {
       var current = statusReq.start();
       statusLoading = true;
+      mineNote = '';
+      clearTimeout(noteTimer);
       paintChecked();
+      renderMine();
       return api('/api/feedback/status', { refresh: !!force }).then(function (res) {
         if (!current()) return res;
         statusLoading = false;
-        mineNote = !res.ok ? (res.unreachable ? GONE : (res.message || '讀不到我的回報。')) : res.too_soon && fromButton ? TOO_SOON : '';
-        if (!res.ok) { paintChecked(); renderMine(); return res; }
-        statusRes = res;
-        setGithub(res.github);
-        setCounts(res.counts);
+        statusFailed = res.ok ? '' : PageLogic.failText(res, 'read', '讀不到我的回報。');
+        mineNote = statusFailed;
+        if (res.ok && res.too_soon && fromButton) {
+          mineNote = TOO_SOON;
+          noteTimer = setTimeout(function () { mineNote = ''; paintChecked(); }, 60000);
+        }
+        if (res.ok) {
+          statusRes = res;
+          setGithub(res.github);
+          setCounts(res.counts);
+          followLate();
+          letGo();
+        }
         renderMine();
         paintChecked();
+        // 寫回報那一頁還停在不確定，服務那邊已經有結果了：重讀草稿，由 resumePending 接著問結果
+        if (res.ok && view && view.pending && !listedPending()) loadState();
+        watchPending();
+        if (!res.ok) return res;
         // 打開「我的回報」看過一次：有結果的（修好、不會修）之後不再出現在入口上
         if (!panel.hidden && tab === 'mine' && (res.reports || []).some(function (row) { return row.unseen; })) {
           api('/api/feedback/seen', { reports: res.reports }).then(function (seen) { if (seen && seen.ok) setCounts(seen.entry); });
@@ -6587,14 +6896,29 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         return res;
       });
     }
+    function listedPending() { return ((statusRes && statusRes.reports) || []).some(function (row) { return row.key === 'pending'; }); }
+    // 還有不確定有沒有送出去的嗎：清單上的、正在寫的這一份、晚到的那一則、回覆
+    function unsettled() {
+      return listedPending() || !!(view && view.pending) || !!(lateNote && lateNote.made.outcome === 'unsure')
+        || ((statusRes && statusRes.reports) || []).some(function (row) { return row.reply && row.reply.pending; });
+    }
+    // 還有不確定的：隔一分鐘多再查，不用他一直回來看。查了幾次還是不知道就停，他自己按「重新查」。
+    // 讀完草稿、讀完清單都要呼叫：停在寫回報那一頁時沒有讀過清單，只靠清單那一邊會沒有人開始計時
+    function watchPending() {
+      clearTimeout(pendingTimer);
+      if (!unsettled()) { pendingLeft = PENDING_TIMES; return; }
+      if (pendingLeft <= 0) return;
+      pendingTimer = setTimeout(function () { pendingLeft -= 1; loadStatus(false, false); }, PENDING_EVERY);
+    }
     var checkedLine = h('span', { class: 'grow', 'aria-live': 'polite' });
     function paintChecked() { checkedLine.textContent = mineNote || PageLogic.reportsHeadline(statusRes, Date.now(), statusLoading).text; }
     // 有變才重畫；重畫之後捲動的位置、焦點、游標都放回原來的地方
     function renderMine(force) {
       var name = tab === 'mine' ? (!itemId ? 'mine' : replyPreview[itemId] ? 'reply' : itemShots ? 'shots' : 'item') : '';
       if (!name) { mineShown = ''; return; }
+      var missing = name !== 'mine' && !rowOf(itemId);
       var key = JSON.stringify([name, itemId, name === 'mine' ? statusRes && statusRes.reports : rowOf(itemId), github && github.login, !!(github && github.expired),
-        replyPreview[itemId], replyMsg[itemId], replyMore[itemId], replyBusy[itemId], !!statusRes, mineNote && !statusRes]);
+        replyPreview[itemId], replyMsg[itemId], replyMore[itemId], replyBusy[itemId], !!statusRes, missing && [statusLoading, statusFailed]]);
       if (!force && key === mineShown) return;
       mineShown = key;
       var active = minePane.contains(document.activeElement) ? document.activeElement : null;
@@ -6619,7 +6943,10 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     }
     function drawMissing() {
       mineBox = h('div', { class: 'rp-msgs' });
-      minePane.append(h('div', { class: 'rp-body' }, [h('p', { class: 'rp-quiet', text: statusLoading || !statusRes ? '正在讀取…' : '這台電腦上沒有這一則的紀錄了。' }), mineBox]));
+      // 讀不到和沒有紀錄是兩回事：讀不到時不能說成沒有
+      var text = statusLoading ? '正在讀取…' : statusFailed || '這台電腦上沒有這一則的紀錄了。';
+      minePane.append(h('div', { class: 'rp-body' }, [h('p', { class: 'rp-quiet', role: 'status', text: text }),
+        statusFailed && !statusLoading ? button('重新查', 'rp-text', function () { loadStatus(true, true); }) : null, mineBox]));
     }
     var ICON_OF = { need: 'chat', shots: 'image', run: 'spin', wait: 'eye', idle: 'clock', ok: 'check', no: 'stop' };
     function stateNode(row) {
@@ -6673,9 +7000,10 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       if (row.key === 'not_found') {
         body.append(h('div', { class: 'rp-top' }, [row.form_url ? outLink('重新打開表單', row.form_url, 'rp-text', formTarget(row.preview_id)) : null,
           button('移除這一則', 'rp-text', function (node) {
+            if (!askFirst(mineBox, 'report-mine-msg', '移除之後，這台電腦上就沒有這一則的內容了。再按一次就移除。')) return;
             setBusy(node, true);
             api('/api/feedback/remove', { id: row.id }).then(function (res) {
-              if (!res.ok) { setBusy(node, false); mineMessage(res.unreachable ? UNREACHABLE : (res.message || '沒有移除，請再按一次。'), 'bad'); return; }
+              if (!res.ok) { setBusy(node, false); tellAbout(row, PageLogic.failText(res, 'act', '沒有移除，請再按一次。'), 'bad'); return; }
               if (itemId === row.id) openItem(null);
               loadStatus(false, false);
             });
@@ -6685,7 +7013,14 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       if (!(github && github.login) && (row.timeline || []).length > 2) body.append(h('p', { class: 'rp-quiet', text: '中間每一步的時間是這台電腦查到的，可能比實際晚。' }));
       minePane.append(body);
       mineBox = h('div', { class: 'rp-msgs' });
-      if (row.key !== 'needs_info') { body.append(mineBox); return; }
+      if (row.key !== 'needs_info') {
+        // 寫好還沒送，這一則就不用回覆了（修好、維護者接手）：寫過的字還是拿得回來
+        if (replyTyped(row).trim() && !(row.reply && row.reply.pending)) {
+          body.append(h('p', { class: 'rp-quiet', text: '你寫的回覆沒有送出。需要的話可以複製下來。' }), copyBox(replyTyped(row)));
+        }
+        body.append(mineBox);
+        return;
+      }
       if (row.replied_at && !replyMore[row.id]) {
         minePane.append(h('div', { class: 'rp-foot' }, [mineBox, h('div', { class: 'rp-actions' }, [accountSlot(),
           button('再補充', 'rp-btn', function () { replyMore[row.id] = true; renderMine(); focusById('report-reply-' + row.id); })])]));
@@ -6693,7 +7028,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       }
       var id = 'report-reply-' + row.id;
       var area = h('textarea', { id: id, class: 'rp-input reply', 'aria-label': '你的回覆', placeholder: '補充錯誤訊息或步驟…' });
-      area.value = replyText[row.id] || '';
+      area.value = replyTyped(row);
       area.addEventListener('input', function () { replyText[row.id] = area.value; });
       var next = button('預覽公開內容', 'rp-btn main', function () {
         if (!area.value.trim()) { mineMessage('請先寫回覆。', 'bad'); area.focus(); return; }
@@ -6704,9 +7039,10 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
           setBusy(next, false);
           area.readOnly = false;
           if (ticket !== replyReq[row.id]) return;
-          if (!res.ok) { if (itemId === row.id) mineMessage(res.unreachable ? UNREACHABLE : (res.message || '還沒有產生要確認的內容，請再按一次。'), 'bad'); return; }
+          if (!res.ok) { tellAbout(row, PageLogic.failText(res, 'act', '還沒有產生要確認的內容，請再按一次。'), 'bad'); return; }
           replyPreview[row.id] = res.preview;
           replyMsg[row.id] = null;
+          keepReply(row.id, { text: area.value });
           if (itemId !== row.id || tab !== 'mine') return;  // 等的時候離開了：回到這一則時才看得到
           mineSaid = null;
           renderMine();
@@ -6714,7 +7050,15 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         });
       });
       if (replyMsg[row.id]) mineSaid = { text: replyMsg[row.id].text, kind: replyMsg[row.id].kind };
+      else if (!mineSaid && row.reply && row.reply.pending) message(mineBox, 'report-mine-msg', '上一次的回覆還不確定有沒有送到。再送之前會先確認，不會變成兩則。', 'note');
       minePane.append(h('div', { class: 'rp-foot' }, [area, mineBox, h('div', { class: 'rp-actions' }, [accountSlot(), next])]));
+    }
+    // 框裡的字：這一頁打過的優先，沒有就用服務記著的那一份（重新整理、換了分頁都接得下去）
+    function replyTyped(row) { return row.id in replyText ? replyText[row.id] : (row.reply && row.reply.text) || ''; }
+    // 服務那一側記著的回覆變了（{ text, pending }，null 是送到了、不用再記）：清單下一次重讀之前先照著改
+    function keepReply(id, patch) {
+      var row = rowOf(id);
+      if (row) row.reply = patch && Object.assign({ text: '', pending: false }, row.reply, patch);
     }
     // 回覆：看過會公開的樣子才送。用開那一則的帳號登入的人直接送；其他人複製、到 GitHub 上貼
     function backToReply(id) {
@@ -6732,12 +7076,10 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       minePane.append(h('div', { class: 'rp-body' }, [h('div', { class: 'rp-card' }, h('div', { class: 'text' }, marked(made.body, made.aliases))),
         nameRows(made.rows || [], function (key) {
           lockToggles(minePane, true);
-          setBusy(send, true);  // 切換完編號就變了：這時候送，送的不是眼前這一份
-          setBusy(copy, true);
           var ticket = replyTicket(row.id);
           api('/api/feedback/reply/toggle', { report: row.id, key: key, preview: made.id }).then(function (res) {
             if (ticket !== replyReq[row.id]) return;  // 這段時間按了返回
-            if (!res.ok) { replyMsg[row.id] = { text: res.unreachable ? UNREACHABLE : (res.message || STALE), kind: 'bad' }; if (res.stale) newerReply(row.id, res); renderMine(true); return; }
+            if (!res.ok) { replyMsg[row.id] = { text: PageLogic.failText(res, 'act', STALE), kind: 'bad' }; if (res.stale) newerReply(row.id, res); renderMine(true); return; }
             replyPreview[row.id] = res.preview;
             renderMine();
             var again = itemId === row.id && focusIn(minePane) !== 'elsewhere' && minePane.querySelector(sameKey(key));
@@ -6747,6 +7089,8 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       var plan = PageLogic.problemActions(told && told.problem, true, !canSend);
       var send = button(plan.retry ? '再送一次' : '公開送出', plan.blocked ? 'rp-btn' : 'rp-btn main', function () { sendReply(row, false); });
       var copy = button('複製回覆，到 GitHub 上貼上', canSend || !loggedIn && github ? 'rp-btn' : 'rp-btn main', function () { copyReply(row); });
+      send.setAttribute('data-send', '');
+      copy.setAttribute('data-send', '');
       var foot;
       if (canSend) foot = h('div', { class: 'rp-actions' }, [accountSlot(), send]);
       else if (loggedIn) {
@@ -6766,9 +7110,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         };
         message(mineBox, 'report-reply-msg', told.text, told.kind, (told.problem ? plan.actions : []).filter(function (name) { return canSend || name === 'check'; })
           .map(function (name) { return button(acts[name][0], 'rp-text', acts[name][1]); }));
-        var locks = PageLogic.unsureLocks(told.problem, told.again);
-        send.disabled = copy.disabled = locks.send;  // 登入過期時換成「複製回覆」：還不確定時照著貼也會變成兩則
-        if (locks.edit) lockToggles(minePane, true);
+        paintLocks(minePane, told);  // 登入過期時換成「複製回覆」：還不確定時照著貼也會變成兩則
       }
       if (replyBusy[row.id]) Array.prototype.forEach.call(minePane.querySelectorAll('button'), function (b) { setBusy(b, true); });
     }
@@ -6785,16 +7127,15 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         if (!res.ok) {
           closeIfBlank(win);
           if (res.stale) { newerReply(row.id, res); renderMine(true); }
-          mineMessage(res.unreachable ? UNREACHABLE : (res.message || STALE), 'bad');
+          tellAbout(row, PageLogic.failText(res, 'act', STALE), 'bad');
           return;
         }
         var url = res.url || row.url, opened = false;
         if (win) { try { win.location.replace(url); opened = true; } catch (err) { opened = false; } }
-        if (itemId !== row.id) return;
         var link = opened ? [] : [h('span', { text: '那一則沒有打開：瀏覽器擋下了新分頁。' }), outLink('打開那一則', url, 'rp-text', target)];
-        if (result.ok) { mineMessage('已複製。到 GitHub 的那一則貼上、按 Comment。', 'note', link); return; }
+        if (result.ok) { tellAbout(row, '已複製。到 GitHub 的那一則貼上、按 Comment。', 'note', link); return; }
         var box = copyBox(res.text || '');
-        mineMessage('沒有複製到回覆。字已經選好，請自己複製。', 'bad', [box].concat(link));
+        tellAbout(row, '沒有複製到回覆。字已經選好，請自己複製。', 'bad', [box].concat(link));
         selectAll(box);
       });
     }
@@ -6803,6 +7144,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     function sendReply(row, check, times) {
       var made = replyPreview[row.id], id = row.id;
       if (!made) return;
+      if (serviceIsOld()) { tellAbout(row, OLD_SERVICE, 'bad'); return; }
       clearTimeout(replyTimer[id]);
       closeMenu();
       var ticket = replyTicket(id);
@@ -6818,15 +7160,19 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
         if (ticket !== replyReq[id]) return;
         replyBusy[id] = false;
         var keep = replyShown(id) && PageLogic.mayMoveFocus(focusIn(minePane), false);  // 可能正在別的一則、或 PR 的頁面上打字
-        if (!res.ok) {
-          var plan = PageLogic.checkPlan(res, times || 0, CHECK_TIMES);
+        var plan = PageLogic.sendResult(res, times || 0, CHECK_TIMES, 'GitHub'), unsure = plan.outcome === 'unsure';
+        keepReply(id, plan.outcome === 'sent' ? null : { pending: unsure });
+        // 他已經離開這一則了：三種結果都說。自己再問的那幾次還是不確定，就不重複說
+        if (!replyShown(id) && !(unsure && times)) sayLate(PageLogic.lateWords(row.title || '沒有標題', plan, '的回覆'));
+        if (plan.outcome !== 'sent') {
           if (res.stale) newerReply(id, res);
           if (res.replied_at) { markReplied(id, res); replyMore[id] = true; }  // 改之前的那一則其實送到了：這一則算回覆過，改過的字留在框裡
-          replyMsg[id] = { text: res.unreachable ? UNREACHABLE : (plan.message || '回覆沒有送出去，內容還在。'),
-                           kind: res.problem === 'unsure' ? 'note' : 'bad', problem: res.problem, again: plan.again };
+          replyMsg[id] = { text: plan.message || '回覆沒有送出去，內容還在。', kind: unsure ? 'note' : 'bad',
+                           outcome: plan.outcome, problem: plan.problem, again: plan.again };
           renderMine();
           if (keep) focusById('report-reply-msg');
           if (plan.again) replyTimer[id] = setTimeout(function () { sendReply(row, true, (times || 0) + 1); }, CHECK_EVERY);
+          else watchPending();
           return;
         }
         replyText[id] = '';
@@ -6860,7 +7206,7 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
           return api('/api/feedback/draft', { error_ref: ref, base: version }).then(function (res) {
             if (res.ok && res.draft) { applyView(res.draft, true); return; }
             if (res.conflict && res.draft && tries < 2) { applyView(res.draft, true); return attempt(); }
-            stepMessage(res.unreachable ? UNREACHABLE : (res.message || '沒有帶上那一次的錯誤。'), 'bad');
+            stepMessage(PageLogic.failText(res, 'act', '沒有帶上那一次的錯誤。'), 'bad');
           });
         }
         return attempt();
@@ -6880,11 +7226,23 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       });
     });
 
+    // 這裡有沒有離開就沒有了的東西：截圖只在記憶體裡；回覆預覽過才存進服務；存檔失敗的字還在等下一次。
+    // 正在送、還不確定的不算：服務會記著，重新打開就接得下去
+    function held() {
+      var shots = pics.length || Object.keys(sentShots).some(function (id) { return sentShots[id].length; }) || document.querySelector('dialog.rp-shot[open]');
+      var replies = Object.keys(replyText).some(function (id) {
+        var row = rowOf(id);
+        return replyText[id].trim() && replyText[id] !== ((row && row.reply && row.reply.text) || '');
+      });
+      return !!shots || replies || !!dirty.file || (failedSaves.length > 0 && Object.keys(dirty).length > 0);
+    }
+
     paintPanes();
     return {
       entryNode: entryNode, fromError: fromError, panel: panel,
       contains: function (node) { return !!node && panel.contains(node); },
-      refresh: function () { return loadStatus(false, false); }
+      refresh: function () { return loadStatus(false, false); },
+      held: held
     };
   }
 
@@ -7338,27 +7696,37 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
     if (current === 'prerun') prerunSection.load();
   }
 
+  // 被「只看有意見的」「只看這一輪的變更」藏起來的檔案或分組：先把篩選關掉，才捲得過去
+  function unhide(section) {
+    if (section.offsetParent !== null) return;
+    filters.findings = false;
+    filters.changed = false;
+    applyFilters();
+  }
   function scrollToNode(node) {
     node.scrollIntoView({ block: 'start', behavior: SCROLL });
   }
-  function goToGroup(id) {
-    var view = groupViews[id];
-    if (!view) return;
-    if (view.section.hidden) { filters.findings = false; filters.changed = false; applyFilters(); }
-    scrollToNode(view.section);
+  function goToSection(section) { unhide(section); scrollToNode(section); }
+  function goToGroup(id) { if (groupViews[id]) goToSection(groupViews[id].section); }
+  // 帶他去某一處：檔案被篩選藏起來、收合著、那一段是收起來的（這一輪沒動的區塊、摺起來的討論），都先打開才看得到。
+  // find 在檔案打開之後才找（沒打開過的檔案還沒畫）；不在檔案裡的，path 沒有對應的檔案。回傳找到的節點
+  function goTo(path, find) {
+    var view = fileViews[path];
+    if (view) { unhide(view.section); view.setOpen(true); }
+    var node = find();
+    if (!node) return null;
+    if (view && node.closest('tr.rest')) view.section.classList.add('all-hunks');
+    var folded = node.closest('details');
+    if (folded) folded.open = true;
+    node.scrollIntoView({ block: 'center', behavior: SCROLL });
+    return node;
   }
-  function goToFinding(finding) {
-    var view = fileViews[finding.path];
-    if (view) {
-      if (view.section.offsetParent === null) { filters.findings = false; filters.changed = false; applyFilters(); }
-      view.setOpen(true);
-    }
-    var card = document.getElementById('finding-' + finding.id);
-    if (!card) return;
-    card.scrollIntoView({ block: 'center', behavior: SCROLL });
-    card.classList.add('flash');
-    setTimeout(function () { card.classList.remove('flash'); }, 2200);
+  function flash(node) {
+    if (!node) return;
+    node.classList.add('flash');
+    setTimeout(function () { node.classList.remove('flash'); }, 2200);
   }
+  function goToFinding(finding) { flash(goTo(finding.path, function () { return document.getElementById('finding-' + finding.id); })); }
   function groupLink(id, children, cls) {
     return h('a', { class: cls, href: '#group-' + id, on: { click: function (ev) { ev.preventDefault(); goToGroup(id); } } }, children);
   }
@@ -7910,6 +8278,19 @@ table.diff tr.in-range td.no { background: var(--surface-3); color: var(--text);
       readLive(5000, false, LIVE_MAX_AGE).then(function (res) { if (res && res.ok && res.live) applyLiveQuiet(res.live); });
     });
   }
+
+  // 離開前先問：重新整理、關掉分頁、上一頁都會先經過 beforeunload，所以只要這一個地方。
+  // 要多一種「只在這一頁」的東西，就加在這裡（回報側欄自己的在 reportUi.held）
+  function leavesSomething() {
+    var sent = live && unsureReview(), words = submitSummary.trim();
+    var kept = String((sent && sent.summary) || '').trim();  // 送出去、還在確認的那一份：說明服務也記著（去掉頭尾的空白），打開會放回來
+    return typingIn(document).length > 0 || (!!words && words !== kept) || !!(reportUi && reportUi.held());
+  }
+  window.addEventListener('beforeunload', function (ev) {
+    if (!leavesSomething()) return;
+    ev.preventDefault();
+    ev.returnValue = true;  // 舊一點的瀏覽器只看這個
+  });
 
   // 我的回報：有還沒結束的回報時，打開頁面後在背景查一次（服務最多發一個請求、結果留幾分鐘），入口的標記跟著更新
   if (reportUi && feedbackInfo.lookup) {

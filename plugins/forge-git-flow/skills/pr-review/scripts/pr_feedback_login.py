@@ -35,6 +35,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pr_config as cfg
 import pr_feedback as feedback
+import pr_outcome as outcomes
 import pr_state as rs
 
 LOGIN_FILE = "github-login.json"
@@ -105,8 +106,11 @@ def call(url: str, *, token: Optional[str] = None, form: Optional[Dict[str, str]
         headers["Content-Type"] = "application/json"
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    writes = payload is not None
     problem: Optional[GitHubError] = None
+
+    def no_answer(error: BaseException) -> str:  # 沒有拿到能用的回應：寫入的請求才有「可能已經做了」
+        return "unsure" if payload is not None and outcomes.after_failure(error) == outcomes.UNSURE else "offline"
+
     try:
         with urllib.request.build_opener(_NoRedirect).open(
                 urllib.request.Request(url, data=data, headers=headers), timeout=TIMEOUT_SECONDS) as response:
@@ -126,16 +130,12 @@ def call(url: str, *, token: Optional[str] = None, form: Optional[Dict[str, str]
         elif exc.code in (403, 404):
             kind = "forbidden"
         elif exc.code >= 500:
-            kind = "unsure" if writes else "offline"  # 502 這類：GitHub 可能已經做了
+            kind = no_answer(exc)
         else:
             kind = "refused"
         problem = GitHubError(kind, limited, exc.code)
-    except urllib.error.URLError as exc:
-        # urllib 只把「連線與送出請求」這一段的錯包成 URLError：請求沒有完整送到，GitHub 不可能做了
-        problem = GitHubError("offline")
-        del exc
-    except (OSError, http.client.HTTPException, ValueError, socket.timeout, ssl.SSLError):
-        problem = GitHubError("unsure" if writes else "offline")  # 請求送出去了，沒等到（或看不懂）回應
+    except (OSError, http.client.HTTPException, ValueError, socket.timeout, ssl.SSLError) as exc:  # URLError 是 OSError 的一種
+        problem = GitHubError(no_answer(exc))
     assert problem is not None
     raise problem from None
 

@@ -187,9 +187,15 @@ class AskService:
         with self._lock:
             return next((item for item in self._load()["threads"] if item["id"] == thread_id), None)
 
-    def has_thread(self, thread_id: Any) -> bool:
-        """這一串問答還在不在（「轉成留言」的草稿要指到一串還在的問答）。"""
-        return self._thread(thread_id) is not None
+    def had_thread(self, thread_id: Any) -> bool:
+        """有沒有過這一串問答（「轉成留言」的草稿要指到真的問過的一串）。
+
+        已經刪掉的也算：字還是 AI 的回答改寫的，留言照樣加得進待送出、照樣標示；編號不重複使用，不會指到別的一串。
+        """
+        if not _valid_id(thread_id):
+            return False
+        with self._lock:
+            return int(thread_id[1:]) < self._load()["next"]
 
     def _reserve_id(self) -> str:
         """新的一串的編號。編號不重複使用：刪掉的 q3 不會變成另一串，舊分頁送來的 q3 不會指到別的問答。"""

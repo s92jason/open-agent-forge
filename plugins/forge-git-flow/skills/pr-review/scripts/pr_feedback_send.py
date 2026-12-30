@@ -8,8 +8,11 @@
 - **不會多開一則**：整段拿著 ``send`` 的鎖（跨行程），連按兩次或另一個分頁也按時，後面的等前面的做完、回第一次的結果。
   發請求之前先在 ``outbox.json`` 記下「正在送」；記錄還在（逾時、服務中途關掉）的，下一次先用回報編號到 GitHub 查有沒有，再決定。
 - **等 GitHub 的時候不拿草稿的鎖**：別的分頁照樣能存字。送完重讀草稿，這段時間被改過的那一份留著，只是換一個新的回報編號。
+- **每一種結果都在** :data:`RESULTS` **登記**：算「送出了、沒有送出、不確定」的哪一種（``pr_outcome``），以及對使用者說的話。
+  所有的回答都經 :func:`_result`，頁面只看 ``outcome`` 決定要不要鎖住按鈕、要不要再確認；沒登記過的一律算不確定。
+- **不確定的那一則不會被忘記**：:func:`settle` 把「正在送」的每一則查到有結果為止，不管寫它的那一頁還在不在、草稿是不是已經換成別則。
 - **一天的上限**（``preferences.json`` 的 ``report_panel.daily_limit``）看 ``sends.json``：從「我的回報」拿掉一則不會讓次數變少。
-- 失敗的說明都在 :data:`PROBLEMS`，只寫發生什麼事、內容還在不在；GitHub 回的內容不往外帶。
+- 說明只寫發生什麼事、內容還在不在；GitHub 回的內容不往外帶。
 """
 from __future__ import annotations
 
@@ -23,64 +26,85 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import pr_config as cfg
 import pr_feedback as feedback
 import pr_feedback_login as login
+import pr_outcome as outcomes
 import pr_state as rs
+from pr_outcome import NOT_SENT, SENT, UNSURE
 
-OUTBOX_FILE = "outbox.json"
 SENDS_FILE = "sends.json"
 # 沒等到回應時，隔幾秒用回報編號查一次有沒有送出去（剛開的回報不一定馬上列得出來）
 CHECK_DELAYS = (0.0, 2.0, 4.0)
-# 送出之後多久還查不到，才能說「沒有送出去」：GitHub 慢的時候，過幾秒才列得出來
-SETTLE_SECONDS = 60
 MAX_SENDS = 200
-
-# 失敗的說明：（送出回報、送出回覆）。``{time}`` 是可以再送的時間
-_TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
-PROBLEMS = {
-    "offline": ("沒有送出，連不上 GitHub。\n你寫的內容還在。", "回覆沒有送出，連不上 GitHub。\n內容還在。"),
-    "refused": ("沒有送出，GitHub 沒有收下這一則。\n你寫的內容還在。", "回覆沒有送出，GitHub 沒有收下。\n內容還在。"),
-    "forbidden": ("GitHub 不讓這個帳號在這裡送出，請換一個帳號。\n你寫的內容還在。", "GitHub 不讓這個帳號在這裡回覆，請換一個帳號。\n內容還在。"),
-    "limited": ("GitHub 說送得太快了，{time} 之後才能再送。\n你寫的內容還在。", "GitHub 說送得太快了，{time} 之後才能再送。\n回覆的內容還在。"),
-    "expired": ("GitHub 的登入過期了，要再登入一次。\n你寫的內容還在。", "GitHub 的登入過期了，要再登入一次。\n回覆的內容還在。"),
-    "unsure": ("不確定有沒有送出去，正在確認。", "不確定回覆有沒有送出去，正在確認。"),
-    "account": ("登入的帳號剛剛換了。還沒有送出，請再確認一次。", "登入的帳號剛剛換了。回覆還沒有送出，請再確認一次。"),
-}
-NOT_YET = ("現在在 GitHub 上還查不到這一則，等一下會再確認。", "現在在 GitHub 上還查不到這則回覆，等一下會再確認。")
-NOT_SENT = ("GitHub 上沒有這一則，沒有送出去。你寫的內容還在，可以再送一次。", "GitHub 上沒有這則回覆，沒有送出去。內容還在，可以再送一次。")
-REPLY_SENT_BEFORE = "改之前的那一則回覆已經送出去了。改過的內容還在，要補充的話再送一次。"
-SENT_BEFORE = "這一則之前已經送出去了，後來改的內容不在裡面。再送一次會另外開一則。"
 COMMENT_PAGES = 10
+_TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+# 每一種結果：（算哪一種、送出回報時說的話、送出回覆時說的話）。冒號後面是同一種的另一種說法，頁面看到的 ``problem`` 是冒號前面那個。
+# 新增一種只要加一列；``GitHubError`` 的種類沒有登記在這裡的，照「不確定」處理。
+RESULTS: Dict[str, Tuple[str, str, str]] = {
+    "offline": (NOT_SENT, "沒有送出，連不上 GitHub。\n你寫的內容還在。", "回覆沒有送出，連不上 GitHub。\n內容還在。"),
+    "refused": (NOT_SENT, "沒有送出，GitHub 沒有收下這一則。\n你寫的內容還在。", "回覆沒有送出，GitHub 沒有收下。\n內容還在。"),
+    "forbidden": (NOT_SENT, "GitHub 不讓這個帳號在這裡送出，請換一個帳號。\n你寫的內容還在。",
+                  "GitHub 不讓這個帳號在這裡回覆，請換一個帳號。\n內容還在。"),
+    "limited": (NOT_SENT, "GitHub 說送得太快了，{time} 之後才能再送。\n你寫的內容還在。",
+                "GitHub 說送得太快了，{time} 之後才能再送。\n回覆的內容還在。"),
+    "expired": (NOT_SENT, "GitHub 的登入過期了，要再登入一次。\n你寫的內容還在。", "GitHub 的登入過期了，要再登入一次。\n回覆的內容還在。"),
+    "account": (NOT_SENT, "登入的帳號剛剛換了。還沒有送出，請再確認一次。", "登入的帳號剛剛換了。回覆還沒有送出，請再確認一次。"),
+    "account:named": (NOT_SENT, "現在登入的是 @{who}，不是剛才的 @{shown}。還沒有送出，請再確認一次。",
+                      "現在登入的是 @{who}，不是剛才的 @{shown}。回覆還沒有送出，請再確認一次。"),
+    "other_account": (NOT_SENT, "", "這一則是用 @{by} 開的，要用同一個帳號回覆，才會繼續處理。內容還在。"),
+    "not_found": (NOT_SENT, "", "還沒在 GitHub 上看到這一則，等一下再回覆。內容還在。"),
+    "daily": (NOT_SENT, "今天已經從這台電腦送出 {count} 則，明天才能再送。", ""),
+    "not_sent": (NOT_SENT, "GitHub 上沒有這一則，沒有送出去。你寫的內容還在，可以再送一次。",
+                 "GitHub 上沒有這則回覆，沒有送出去。內容還在，可以再送一次。"),
+    # 送到的是改之前的那一份；現在這一份還沒有送
+    "sent_before": (NOT_SENT, "這一則之前已經送出去了，後來改的內容不在裡面。再送一次會另外開一則。",
+                    "改之前的那一則回覆已經送出去了。改過的內容還在，要補充的話再送一次。"),
+    "unsure": (UNSURE, "不確定有沒有送出去，正在確認。", "不確定回覆有沒有送出去，正在確認。"),
+    "unsure:settling": (UNSURE, "現在在 GitHub 上還查不到這一則，等一下會再確認。", "現在在 GitHub 上還查不到這則回覆，等一下會再確認。"),
+    "unsure:limited": (UNSURE, "不確定有沒有送出去。GitHub 要等到 {time} 才能再查，到時候再確認一次。",
+                       "不確定回覆有沒有送出去。GitHub 要等到 {time} 才能再查，到時候再確認一次。"),
+}
+
+
+def _clock(at: Optional[float]) -> str:
+    return datetime.fromtimestamp(at).strftime("%H:%M") if at else "過幾分鐘"
+
+
+def _result(kind: str, reply: bool = False, words: Optional[Dict[str, Any]] = None, **more: Any) -> Dict[str, Any]:
+    """:data:`RESULTS` 裡某一種結果的回答。``words`` 填進說明裡的空格，``more`` 是頁面另外要的欄位。"""
+    if kind not in RESULTS:
+        kind = "unsure"
+    outcome, *texts = RESULTS[kind]
+    return outcomes.answer(outcome, texts[int(reply)].format(**(words or {})), problem=kind.split(":")[0], **more)
 
 
 def _problem(error: login.GitHubError, reply: bool = False) -> Dict[str, Any]:
-    kind = error.kind if error.kind in PROBLEMS else "refused"
-    clock = datetime.fromtimestamp(error.retry_at).strftime("%H:%M") if error.retry_at else ""
-    return {"ok": False, "problem": kind, "message": PROBLEMS[kind][int(reply)].replace("{time}", clock or "過幾分鐘")}
+    return _result(error.kind, reply, {"time": _clock(error.retry_at)})
 
 
-def _unknown(error: login.GitHubError, reply: bool = False) -> Dict[str, Any]:
+def _still_unsure(error: login.GitHubError, reply: bool = False) -> Dict[str, Any]:
     """以前送過、還沒確認結果，這一次又查不到：不管原因是什麼都只能說不確定，不能說「沒有送出去」。"""
-    result = _problem(login.GitHubError("unsure"), reply)
     if error.kind == "limited" and error.retry_at:  # 頁面不要每幾秒再查一次
-        clock = datetime.fromtimestamp(error.retry_at).strftime("%H:%M")
-        result.update(wait=True, message=f"不確定{'回覆' if reply else ''}有沒有送出去。GitHub 要等到 {clock} 才能再查，到時候再確認一次。")
-    return result
+        return _result("unsure:limited", reply, {"time": _clock(error.retry_at)}, wait=True)
+    return _result("unsure", reply)
 
 
-def _missing(before: Optional[Dict[str, Any]], now: float, reply: bool = False) -> Dict[str, Any]:
-    """查了，GitHub 上沒有。剛送出不久的還不能說沒有送到（可能過幾秒才列得出來）；過了一分鐘還沒有，才能再送一次。"""
-    if before and abs(now - float(before.get("at") or 0)) < SETTLE_SECONDS:
-        return {"ok": False, "problem": "unsure", "settling": True, "message": NOT_YET[int(reply)]}  # settling：頁面繼續查，會有結果
-    return {"ok": False, "problem": "not_sent", "message": NOT_SENT[int(reply)]}
+def _absent(before: Optional[Dict[str, Any]], now: float, reply: bool = False) -> Dict[str, Any]:
+    """查成功了，GitHub 上沒有：剛送出不久的還不能說沒有送到（``settling``：頁面繼續查，會有結果）。"""
+    if outcomes.when_absent(_sent_at(before), now) == UNSURE:
+        return _result("unsure:settling", reply, settling=True)
+    return _result("not_sent", reply)
+
+
+def _sent_at(item: Optional[Dict[str, Any]]) -> Optional[float]:
+    at = (item or {}).get("at")
+    return float(at) if isinstance(at, (int, float)) else None
 
 
 def _other_account(who: str, shown_as: Optional[str], reply: bool = False) -> Optional[Dict[str, Any]]:
     """頁面上寫「用 @A 送出」，別的視窗已經換成 B 登入：不送，說出現在是誰。沒說是用哪個帳號的也不送。"""
     if shown_as is None or who.lower() == shown_as.lower():
         return None
-    if not shown_as:
-        return {"ok": False, "problem": "account", "message": PROBLEMS["account"][int(reply)]}
-    return {"ok": False, "problem": "account",
-            "message": f"現在登入的是 @{who}，不是剛才的 @{shown_as}。{'回覆' if reply else ''}還沒有送出，請再確認一次。"}
+    return _result("account:named" if shown_as else "account", reply, {"who": who, "shown": shown_as})
 
 
 def _read(path: str, now: float) -> Any:
@@ -100,23 +124,6 @@ def _read(path: str, now: float) -> Any:
 
 
 # --------------------------------------------------------------------------- 送出的紀錄
-
-
-def _outbox() -> Dict[str, Dict[str, Any]]:
-    """「正在送」的記錄：只有確定送到、或確定沒送到才拿掉，不照時間丟。它是唯一知道「可能已經送出去」的地方。"""
-    raw = rs.read_json(feedback.feedback_dir() / OUTBOX_FILE)
-    items = raw.get("items") if isinstance(raw, dict) else None
-    return {str(key): item for key, item in (items or {}).items() if isinstance(item, dict)}
-
-
-def _set_outbox(key: str, item: Optional[Dict[str, Any]]) -> None:
-    """記下（或拿掉）一則「正在送」。呼叫的人要拿著 ``send`` 的鎖。"""
-    items = _outbox()
-    if item is None:
-        items.pop(key, None)
-    else:
-        items[key] = item
-    rs.write_json_atomic(feedback.feedback_dir() / OUTBOX_FILE, {"schema_version": 1, "items": items})
 
 
 def _sends() -> List[Dict[str, Any]]:
@@ -181,74 +188,136 @@ def _look_again(find: Callable[[], Optional[Dict[str, Any]]]) -> Optional[Dict[s
     return None
 
 
-def _finish(entry: Dict[str, Any], issue: Dict[str, Any], now: float, who: Optional[str]) -> Dict[str, Any]:
-    """GitHub 上有這一則了：記進「我的回報」、記一次送出、拿掉「正在送」，草稿停在送出之後的畫面。"""
-    report_id, preview_id, written = entry["id"], entry["preview"]["id"], entry.get("draft")
+def _finish(entry: Dict[str, Any], issue: Dict[str, Any], now: float, who: Optional[str], direct: bool = True) -> Dict[str, Any]:
+    """GitHub 上有這一則了：記進「我的回報」、記一次送出、拿掉「正在送」，草稿停在送出之後的畫面。
+
+    ``direct=False`` 是使用者自己在 GitHub 的表單上送出的：不算進一天的上限。"""
+    report_id, preview_id, written = entry["id"], (entry.get("preview") or {}).get("id"), entry.get("draft")
     entry = {key: value for key, value in entry.items() if key not in ("draft", "form_url")}
-    entry.update(issue=issue["number"], url=issue.get("html_url"), issue_at=issue.get("created_at"), direct=True, by=who,
+    entry.update(issue=issue["number"], url=issue.get("html_url"), issue_at=issue.get("created_at"), direct=direct, by=who,
                  last={"key": "sent"})
     feedback.add_report(entry)
-    if not any(item.get("report") == report_id and item.get("kind") == "report" for item in _sends()):
+    if direct and not any(item.get("report") == report_id and item.get("kind") == "report" for item in _sends()):
         _log_send("report", report_id, now)
-    _set_outbox(report_id, None)
+    feedback.set_outbox(report_id, None)
     version, kept = _settle_draft(report_id, preview_id, written)
-    return {"ok": True, "report_id": report_id, "version": version, "kept": kept, "sent": feedback.sent_view(entry)}
+    return outcomes.answer(SENT, report_id=report_id, version=version, kept=kept, sent=feedback.sent_view(entry))
 
 
-def _settle_draft(report_id: str, preview_id: str, written: Optional[Dict[str, Any]]) -> Tuple[int, bool]:
+def _settle_draft(report_id: str, preview_id: Optional[str], written: Optional[Dict[str, Any]]) -> Tuple[int, bool]:
     """送出之後的草稿：還是剛才那一份就清掉、停在送出之後的畫面；這段時間在別的分頁改過的留著（回傳 True），但不能再用同一個回報編號。"""
     with feedback.locked("draft"):
         draft = feedback.load_draft()
         # 別的分頁只是按了「回去修改」、一個字都沒改：和送出的那一份一樣，也清掉，不然會再送一則一樣的
         same = bool(written) and draft.get("report_id") == report_id and all(
             draft.get(key) == written.get(key) for key in ("fields", "attach_error", "error_ref", "file", "restored"))
-        if same or feedback.confirmed(draft, preview_id):
+        if same or feedback.confirmed(draft, preview_id or ""):
             fresh = feedback.empty_draft(draft["version"])
             fresh.update(step="sent", sent=report_id)
             return int(feedback.save_draft(fresh)["version"]), False
         if draft.get("report_id") == report_id:
-            draft.update(report_id=None, preview=None, step="write" if draft["step"] == "confirm" else draft["step"])
+            draft.update(report_id=None, form=None, preview=None, step="write" if draft["step"] == "confirm" else draft["step"])
             feedback.save_draft(draft)
         return int(draft["version"]), any(str(text).strip() for text in draft["fields"].values())
 
 
-def _sent_before(entry: Dict[str, Any], before: Dict[str, Any], context: Dict[str, Any], now: float) -> Optional[Dict[str, Any]]:
-    """上一次按「公開送出」不確定結果的那一則：查 GitHub 上有沒有。有就回傳要給頁面的結果，沒有是 ``None``，查不到就丟例外。"""
-    report_id, who = entry["id"], before.get("by") or login.logged_in()
-    found = _find_issue(report_id, now, who)
-    if not found:
-        return None
-    if before.get("preview") in (None, entry["preview"]["id"]):  # 沒有記錄（None）時，同一個回報編號就是這一則
-        return _finish(entry, found, now, who)
-    # 送出去的是改之前的那一份：記下那一則，現在這一份換新的編號
-    old = {**{key: value for key, value in entry.items() if key != "draft"}, "shots": 0}  # 截圖跟著現在這一份
-    _finish({**old, "preview": before.get("made") or entry["preview"], "title": before.get("title") or entry["title"]}, found, now, who)
-    with feedback.locked("draft"):
-        fresh = feedback.stale(feedback.load_draft(), feedback.contract(), context, now)
-    return {**fresh, "problem": "sent_before", "message": SENT_BEFORE}
+def _stale(draft: Dict[str, Any], context: Dict[str, Any], now: float) -> Dict[str, Any]:
+    """編號不是最新的那一份：什麼都沒送，重新顯示會公開的內容。"""
+    return {**feedback.stale(draft, feedback.contract(), context, now), "outcome": NOT_SENT}
+
+
+def _settle_report(report_id: str, item: Dict[str, Any], now: float, fallback: Optional[Dict[str, Any]] = None
+                   ) -> Tuple[str, Dict[str, Any]]:
+    """可能已經送出去的那一則，到 GitHub 查一次。回傳（那一則算哪一種、給頁面的回答），並照結果收好紀錄。
+
+    ``item`` 是「正在送」的紀錄（或開過表單的紀錄）；``fallback`` 是草稿現在的那一份，紀錄不完整時補用。"""
+    who = item["by"] if "by" in item else login.logged_in()
+    try:
+        issue = _find_issue(report_id, now, who)
+    except login.GitHubError as error:
+        return UNSURE, _still_unsure(error)
+    if issue:
+        author = str((issue.get("user") or {}).get("login") or "") or who
+        return SENT, _finish(feedback.outbox_entry(report_id, item, fallback), issue, now, author, direct=not item.get("form"))
+    answer = _absent(item, now)
+    if answer["outcome"] == NOT_SENT:
+        _not_delivered(report_id, item)
+    return str(answer["outcome"]), answer
+
+
+def _not_delivered(report_id: str, item: Dict[str, Any]) -> None:
+    """確定沒有送到：寫的內容不能跟著不見。
+
+    草稿還是這一則時內容就在草稿裡；紀錄標成 ``absent`` 留著，再送之前會先查一次（晚一點才出現的也不會多開一則）。
+    草稿已經換成別則時，把它放進「我的回報」（和開過表單、還沒送出的一樣，可以打開表單、也可以放回草稿）。"""
+    if report_id not in feedback.outbox():
+        return
+    if feedback.load_draft().get("report_id") == report_id:
+        feedback.set_outbox(report_id, {**item, "absent": True})
+        return
+    if not item.get("absent"):
+        feedback.add_report(feedback.outbox_entry(report_id, item))
+    feedback.set_outbox(report_id, None)
+
+
+def settle(now: Optional[float] = None) -> None:
+    """把還不知道結果的每一則（回報與回覆）到 GitHub 查一次。看進度時先做：寫它的那一頁關掉了，也會有結果。
+
+    別的分頁正在送的時候不等它，下次再說。"""
+    moment = time.time() if now is None else now
+    if not feedback.outbox():
+        return
+    with feedback.locked("send", wait=False) as mine:
+        if not mine:
+            return
+        for key, item in feedback.outbox().items():
+            if item.get("absent"):  # 已經知道沒送到：草稿還是它就留著，不是了就不用再記
+                if feedback.load_draft().get("report_id") != key:
+                    feedback.set_outbox(key, None)
+                continue
+            if 0 <= moment - float(item.get("looked") or 0) < feedback.MIN_REFRESH_SECONDS:
+                continue  # 剛查過：不登入每小時只有 60 次，而且頁面自己也在查
+            if key.startswith(feedback.REPLY_KEY):
+                _, answer = _settle_reply(key[len(feedback.REPLY_KEY):], item, moment)
+            else:
+                _, answer = _settle_report(key, item, moment)
+            if answer["outcome"] != UNSURE:
+                continue
+            if not answer.get("settling") and not answer.get("wait"):
+                return  # 連不上：後面的也查不到，不用一則一則等到逾時
+            feedback.set_outbox(key, {**item, "looked": moment})
+
+
+def _earlier(report_id: str, preview_id: str, before: Dict[str, Any], entry: Dict[str, Any], context: Dict[str, Any], now: float
+             ) -> Tuple[str, Dict[str, Any]]:
+    """這一則以前可能已經送出去了：先查。送到的是改之前的那一份時，現在這一份換新的編號、重新給使用者看。"""
+    earlier, answer = _settle_report(report_id, before, now, entry)
+    if earlier == SENT and before.get("preview") not in (None, preview_id):
+        with feedback.locked("draft"):
+            fresh = _stale(feedback.load_draft(), context, now)
+        answer = {**fresh, **_result("sent_before")}
+    return earlier, answer
 
 
 def send_by_form(preview_id: str, context: Dict[str, Any], now: Optional[float] = None, shots: Any = None) -> Dict[str, Any]:
     """「到 GitHub 的表單送出」。同一則正在直接送出時先等它做完；上一次不確定有沒有送出去的先查過，
-    查不到結果就不開表單：表單上再送一次就是第二則。"""
+    查不到結果就不開表單：表單上再送一次就是第二則。
+
+    這條路的 ``sent`` 是「換到送出之後的畫面了」：真的送出由使用者在 GitHub 上按。"""
     moment = time.time() if now is None else now
     with feedback.locked("send"):
         with feedback.locked("draft"):
             draft = feedback.load_draft()
             made = feedback.confirmed(draft, preview_id)
             entry = feedback.report_entry(feedback.with_shots(draft, shots), made, moment) if made else None
-        before = _outbox().get(entry["id"]) if entry else None
+        before = feedback.outbox().get(entry["id"]) if entry else None
         if entry and before:
-            try:
-                done = _sent_before(entry, before, context, moment)
-            except login.GitHubError as error:
-                return _unknown(error)
-            if done:
-                return done
-            missing = _missing(before, moment)
-            if missing["problem"] == "unsure":
-                return missing
-        return feedback.send(preview_id, context, now, shots)
+            earlier, answer = _earlier(entry["id"], preview_id, before, entry, context, moment)
+            if earlier != NOT_SENT:
+                return answer
+            feedback.set_outbox(entry["id"], None)  # 確定沒有送到：從這裡開始走表單
+        result = feedback.send(preview_id, context, now, shots)
+        return {**result, "outcome": SENT if result.get("ok") else NOT_SENT}
 
 
 def send(preview_id: str, context: Dict[str, Any], *, only_check: bool = False, shown_as: Optional[str] = None,
@@ -262,49 +331,45 @@ def send(preview_id: str, context: Dict[str, Any], *, only_check: bool = False, 
             draft = feedback.load_draft()
             again = feedback.already_sent(draft, preview_id)
             if again:
-                return again
+                return {**again, "outcome": SENT}
             made = feedback.confirmed(draft, preview_id)
             if made is None:
-                return feedback.stale(draft, spec, context, moment)
+                return _stale(draft, context, moment)
             entry = feedback.report_entry(feedback.with_shots(draft, shots), made, moment)
-        report_id = entry["id"]
-        who = login.logged_in()
+        report_id, who = entry["id"], login.logged_in()
+        # 開過表單又「回去修改」的（draft["form"]）：使用者可能已經在 GitHub 上按過送出
+        before = feedback.outbox().get(report_id) or draft.get("form")
+        if before or only_check:  # 只查的時候沒有記錄也要問 GitHub，不能沒查就說沒有送出去
+            earlier, answer = _earlier(report_id, preview_id, before or {"entry": entry}, entry, context, moment)
+            if only_check or earlier != NOT_SENT:
+                return answer
+        if not who:  # 不往下走：沒有名字可以比對，這一刻別的視窗剛好登入的話會用那個帳號送出
+            return _result("expired")
+        other = _other_account(who, shown_as)
+        if other:
+            return other
+        count = sent_today(moment)
+        if count >= cfg.report_daily_limit():
+            return _result("daily", words={"count": count})
+        kept = feedback.outbox().get(report_id)
+        feedback.set_outbox(report_id, {"preview": preview_id, "at": moment, "by": who, "entry": entry})
         try:
-            before = _outbox().get(report_id)
-            if before or only_check:  # 只查的時候沒有記錄也要問 GitHub，不能沒查就說沒有送出去
-                try:
-                    done = _sent_before(entry, before or {}, context, moment)
-                except login.GitHubError as error:
-                    return _unknown(error)
-                if done:
-                    return done
-                missing = _missing(before, moment)
-                if only_check or missing["problem"] == "unsure":
-                    return missing
-            if not who:  # 不往下走：沒有名字可以比對，這一刻別的視窗剛好登入的話會用那個帳號送出
-                raise login.GitHubError("expired")
-            other = _other_account(who, shown_as)
-            if other:
-                return other
-            count, limit = sent_today(moment), cfg.report_daily_limit()
-            if count >= limit:
-                return {"ok": False, "problem": "daily", "message": f"今天已經從這台電腦送出 {count} 則，明天才能再送。"}
-            _set_outbox(report_id, {"preview": preview_id, "at": moment, "by": who, "title": entry["title"], "made": entry["preview"]})
-            try:
-                issue = login.api(f"/repos/{spec['repo']}/issues", {"title": made["title"], "body": issue_body(spec, made["fields"])}, moment,
-                                  who=who)
-                if not isinstance(issue, dict) or not isinstance(issue.get("number"), int):
-                    raise login.GitHubError("unsure")
-            except login.GitHubError as error:
-                if error.kind != "unsure":
-                    _set_outbox(report_id, before)  # 確定沒有送到
-                    raise
-                issue = _look_again(lambda: _find_issue(report_id, moment, who))
-                if issue is None:  # 查了幾次都沒有。「正在送」的記錄留著：再按一次時會先查，晚一點才出現的也不會多開一則
-                    return _missing(_outbox().get(report_id), moment)
-            return _finish(entry, issue, moment, who)
+            issue = login.api(f"/repos/{spec['repo']}/issues", {"title": made["title"], "body": issue_body(spec, made["fields"])}, moment,
+                              who=who)
+            if not isinstance(issue, dict) or not isinstance(issue.get("number"), int):
+                raise login.GitHubError("unsure")
         except login.GitHubError as error:
-            return _problem(error)
+            problem = _problem(error)
+            if problem["outcome"] != UNSURE:
+                feedback.set_outbox(report_id, kept)  # 確定沒有送到
+                return problem
+            try:
+                issue = _look_again(lambda: _find_issue(report_id, moment, who))
+            except login.GitHubError as unsure:
+                return _problem(unsure)
+            if issue is None:  # 查了幾次都沒有。「正在送」的記錄留著：再按一次時會先查，晚一點才出現的也不會多開一則
+                return _absent(feedback.outbox().get(report_id), moment)
+        return _finish(entry, issue, moment, who)
 
 
 # --------------------------------------------------------------------------- 送出回覆
@@ -334,6 +399,48 @@ def _posted_at(comment: Any, now: float) -> str:
     return created if isinstance(created, str) and _TIME_RE.match(created) else feedback.iso(now)
 
 
+def _last_reply(report_id: str) -> str:
+    return str(feedback.replies_of(report_id).get("posted_at") or "")
+
+
+def _look_for_reply(report_id: str, body: str, after: str, who: Optional[str], now: float) -> Optional[Dict[str, Any]]:
+    """這則回覆在 GitHub 上了沒：``who`` 在 ``after`` 之後有沒有留過一樣的話。"""
+    entry = next((r for r in feedback.load_reports() if r.get("id") == report_id), None) or {}
+    if not isinstance(entry.get("issue"), int):
+        return None
+    return _find_comment(str(feedback.contract()["repo"]), entry["issue"], body, after if _TIME_RE.match(after) else "", who, now)
+
+
+def _finish_reply(report_id: str, preview_id: Any, comment: Any, now: float) -> str:
+    """GitHub 上有這則回覆了：記下來、拿掉「正在送」，寫的字還是那一份就清掉（這段時間改過的留著）。回傳留言的時間。"""
+    posted_at = _posted_at(comment, now)
+    asked = next((str(r.get("asked_at") or "") for r in feedback.load_reports() if r.get("id") == report_id), "")
+    done: Dict[str, Any] = {"posted": preview_id, "posted_at": posted_at}
+    feedback.set_outbox(feedback.REPLY_KEY + report_id, None)
+    _log_send("reply", report_id, now)
+    with feedback.locked("replies"):
+        same = (feedback.replies_of(report_id).get("preview") or {}).get("id") == preview_id
+        if same and posted_at[:19] >= asked[:19]:  # 之後又被問了一次的：那是上一次的回答，一樣的話可能正要再送
+            done.update(text="", preview=None, restored=[])
+        feedback.change_reply(report_id, **done)
+    return posted_at
+
+
+def _settle_reply(report_id: str, item: Dict[str, Any], now: float) -> Tuple[str, Dict[str, Any]]:
+    """可能已經送出去的那則回覆，到 GitHub 查一次。回傳（那一則算哪一種、給頁面的回答），並照結果收好紀錄。"""
+    try:
+        after = str(item["after"] if "after" in item else _last_reply(report_id))
+        comment = _look_for_reply(report_id, str(item.get("body") or ""), after, item["by"] if "by" in item else login.logged_in(), now)
+    except login.GitHubError as error:
+        return UNSURE, _still_unsure(error, reply=True)
+    if comment:
+        return SENT, outcomes.answer(SENT, replied_at=_finish_reply(report_id, item.get("preview"), comment, now))
+    answer = _absent(item, now, reply=True)
+    if answer["outcome"] == NOT_SENT and feedback.REPLY_KEY + report_id in feedback.outbox():
+        feedback.set_outbox(feedback.REPLY_KEY + report_id, None)  # 寫的字在 replies.json，沒有東西會不見
+    return str(answer["outcome"]), answer
+
+
 def reply(report_id: str, preview_id: str, *, only_check: bool = False, shown_as: Optional[str] = None,
           now: Optional[float] = None) -> Dict[str, Any]:
     """「公開送出回覆」：用登入的帳號在那一則底下留言。只認預覽過的那一份的編號；同一份只送一次。"""
@@ -344,78 +451,50 @@ def reply(report_id: str, preview_id: str, *, only_check: bool = False, shown_as
         entry = next((r for r in feedback.load_reports() if r.get("id") == report_id), None) or {}
         answered = feedback.answered_at({"id": report_id, **entry}, {report_id: saved})
         if preview_id and saved.get("posted") == preview_id and answered:
-            return {"ok": True, "again": True, "replied_at": answered}  # 連按兩次。又再問一次時，一樣的話可以再送
+            return outcomes.answer(SENT, again=True, replied_at=answered)  # 連按兩次。又再問一次時，一樣的話可以再送
         made = saved.get("preview") or {}
         if not preview_id or made.get("id") != preview_id or not made.get("body"):
-            return {"ok": False, "stale": True, "message": feedback.STALE_MESSAGE, "preview": saved.get("preview")}
+            return outcomes.answer(NOT_SENT, feedback.STALE_MESSAGE, stale=True, preview=saved.get("preview"))
         number, who = entry.get("issue"), login.logged_in()
         if not isinstance(number, int):
-            return {"ok": False, "problem": "not_found", "message": "還沒在 GitHub 上看到這一則，等一下再回覆。內容還在。"}
+            return _result("not_found", reply=True)
         if who and entry.get("by") and str(entry["by"]).lower() != who.lower():
             # 只有開回報的那個帳號回覆，公開庫才會再試一次修正
-            return {"ok": False, "problem": "other_account",
-                    "message": f"這一則是用 @{entry['by']} 開的，要用同一個帳號回覆，才會繼續處理。內容還在。"}
-        key = f"reply:{report_id}"
-
-        after = str(saved.get("posted_at") or "")
-        before = _outbox().get(key)
-        first = before or {}
-        edited = bool(before) and first.get("preview") != preview_id and bool(first.get("body"))
-
-        def find(body: str) -> Optional[Dict[str, Any]]:
-            return _find_comment(str(spec["repo"]), number, body, after if _TIME_RE.match(after) else "", first.get("by") or who, moment)
-
-        comment = None
+            return _result("other_account", reply=True, words={"by": entry["by"]})
+        key = feedback.REPLY_KEY + report_id
+        before = feedback.outbox().get(key)
         if before or only_check:
-            try:  # 還沒確認的那一則如果是改之前的字，要用那時候的字去找
-                comment = find(str(first["body"]) if edited else made["body"])
-            except login.GitHubError as error:
-                return _unknown(error, reply=True)
-            asked = str(entry.get("asked_at") or "")[:19]
-            if comment is not None and before and not only_check and str(comment.get("created_at") or "")[:19] < asked:
-                # 送到的是上一次被問時的回覆，之後又被問了一次：那一則到此為止，這一次照樣要送
-                after = _posted_at(comment, moment)
-                _set_outbox(key, None)
-                feedback.change_reply(report_id, posted=first.get("preview"), posted_at=after)
-                comment, before, first, edited = None, None, {}, False
-            missing = _missing(before, moment, reply=True)
-            if comment is None and (only_check or missing["problem"] == "unsure"):
-                return missing
-        if comment is not None and edited:  # 送到的是改之前的那一則：記下來，改過的字留著，由使用者決定要不要再送
-            posted_at = _posted_at(comment, moment)
-            _set_outbox(key, None)
-            _log_send("reply", report_id, moment)
-            feedback.change_reply(report_id, posted=first["preview"], posted_at=posted_at)
-            return {"ok": False, "problem": "sent_before", "message": REPLY_SENT_BEFORE, "replied_at": posted_at}
-        if comment is None:
-            if not who:
-                return _problem(login.GitHubError("expired"), reply=True)
-            other = _other_account(who, shown_as, reply=True)
-            if other:
-                return other
-            _set_outbox(key, {"preview": preview_id, "at": moment, "by": who, "body": made["body"]})
+            earlier, answer = _settle_reply(report_id, before or {"preview": preview_id, "body": made["body"]}, moment)
+            if only_check or earlier == UNSURE:
+                return answer
+            if earlier == SENT and (before or {}).get("preview") != preview_id:  # 送到的是改之前的那一則
+                return {**answer, **_result("sent_before", reply=True)}
+            if earlier == SENT and str(answer["replied_at"])[:19] >= str(entry.get("asked_at") or "")[:19]:
+                return answer
+            # 送到的是上一次被問時的回答，之後又被問了一次：那一則到此為止，這一次照樣要送
+        if not who:
+            return _result("expired", reply=True)
+        other = _other_account(who, shown_as, reply=True)
+        if other:
+            return other
+        # 比這個早的留言不是這一次送的：上一次的回覆，或這一次被問之前他在 GitHub 網頁上留的同一句話。
+        # 送的當下就記下來：等結果的時候可能又被問一次，那時候再算就會漏掉剛送出去的這一則
+        after = max(_last_reply(report_id), str(entry.get("asked_at") or ""))
+        feedback.set_outbox(key, {"preview": preview_id, "at": moment, "by": who, "body": made["body"], "after": after})
+        try:
+            comment = login.api(f"/repos/{spec['repo']}/issues/{number}/comments", {"body": made["body"]}, moment, who=who)
+        except login.GitHubError as error:
+            problem = _problem(error, reply=True)
+            if problem["outcome"] != UNSURE:
+                feedback.set_outbox(key, None)
+                return problem
             try:
-                comment = login.api(f"/repos/{spec['repo']}/issues/{number}/comments", {"body": made["body"]}, moment, who=who)
-            except login.GitHubError as error:
-                if error.kind != "unsure":
-                    _set_outbox(key, before)
-                    return _problem(error, reply=True)
-                first = {"by": who}
-                try:
-                    comment = _look_again(lambda: find(made["body"]))
-                except login.GitHubError as unsure:
-                    return _problem(unsure, reply=True)
-                if comment is None:
-                    return _missing(_outbox().get(key), moment, reply=True)
-        _set_outbox(key, None)
-        _log_send("reply", report_id, moment)
-        posted_at = _posted_at(comment, moment)
-        done: Dict[str, Any] = {"posted": preview_id, "posted_at": posted_at}
-        with feedback.locked("replies"):
-            if (feedback.replies_of(report_id).get("preview") or {}).get("id") == preview_id:
-                done.update(text="", preview=None, restored=[])  # 這段時間在別的分頁改過的字不清掉
-            feedback.change_reply(report_id, **done)
-        return {"ok": True, "replied_at": posted_at}
+                comment = _look_again(lambda: _look_for_reply(report_id, made["body"], after, who, moment))
+            except login.GitHubError as unsure:
+                return _problem(unsure, reply=True)
+            if comment is None:
+                return _absent(feedback.outbox().get(key), moment, reply=True)
+        return outcomes.answer(SENT, replied_at=_finish_reply(report_id, preview_id, comment, moment))
 
 
 # --------------------------------------------------------------------------- 截圖貼好了沒

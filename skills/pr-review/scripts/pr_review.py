@@ -175,14 +175,31 @@ def emit(payload: Dict[str, Any]) -> None:
 
 def fail(message: str, *, report: bool = False, **extra: Any) -> NoReturn:
     """印出錯誤並以非 0 結束。錯誤記成「最近一次的錯誤」；``report`` 時另外附上回報的連結（頁面打不開、程式本身出錯時用）。"""
-    feedback.record_error(message, CURRENT_COMMAND or "命令列")
-    if report:
-        link = feedback.report_url_or_none(repo_paths=_feedback_repo_paths(), where=CURRENT_COMMAND or "命令列")
-        if link:
-            extra["report_url"] = link
-            extra["report_note"] = feedback.FORM_TYPING_NOTE  # 表單上自己打的字不會換成代稱（§8.11）
-    emit({"ok": False, "error": message, **extra})
+    link = _note_error(message, link=report)
+    emit({"ok": False, "error": message, **extra, **link})
     raise SystemExit(1)
+
+
+def _note_error(detail: str, *, link: bool) -> Dict[str, str]:
+    """把錯誤連同「正在處理哪一個 PR」記下來（回報時才認得出裡面的名稱）。``link`` 時回傳帶著這一次錯誤的回報連結，要併進輸出。"""
+    where, context = CURRENT_COMMAND or "命令列", _feedback_context()
+    ref = feedback.record_error(detail, where, context)
+    url = feedback.report_url_or_none(context=context, where=where, error_ref=ref) if link else None
+    # 表單上自己打的字不會換成代稱（§8.11）
+    return {"report_url": url, "report_note": feedback.FORM_TYPING_NOTE} if url else {}
+
+
+def now_reviewing(state_dir: Any, **names: Any) -> None:
+    """記下正在處理哪一個 PR，之後出錯時一起記。``names`` 是還沒有寫進長期狀態的名稱（第一次 review 時還沒有 state.json）。"""
+    CURRENT_PR.update(state_dir=str(state_dir))
+    known = CURRENT_PR.setdefault("names", {})
+    for kind, words in names.items():
+        known[kind] = sorted({*known.get(kind, []), *(str(word) for word in words if word)})
+
+
+def _feedback_context() -> Dict[str, Any]:
+    """回報時遮蔽的範圍：目前所在的專案，加上正在處理的那個 PR（還不知道是哪一個時沒有 ``state_dir``）。"""
+    return {"repo_paths": _feedback_repo_paths(), **CURRENT_PR}
 
 
 def _feedback_repo_paths() -> List[Path]:
@@ -230,6 +247,8 @@ def git(repo: Path, *args: str, check: bool = True) -> str:
 REPO_OVERRIDE: Optional[str] = None
 # 正在執行的子命令（記錯誤時標出是在哪一步）
 CURRENT_COMMAND: str = ""
+# 正在處理的 PR（:func:`now_reviewing`）：長期狀態的資料夾，與還沒寫進去的名稱
+CURRENT_PR: Dict[str, Any] = {}
 
 
 def start_dir() -> Path:
@@ -894,6 +913,8 @@ def load_context(
             "請加上 --remote <來源> 說明是哪一個。",
             cause="ambiguous_remote", candidates=[{"remote": name} for name in names],
         )
+    if found[0].get("state_dir"):
+        now_reviewing(found[0]["state_dir"])
     return found[0]
 
 
@@ -1035,6 +1056,8 @@ def cmd_prepare(args: argparse.Namespace) -> None:
 
     key = rs.project_key(remote.host, owner, name)
     state_dir = rs.pr_state_dir(key, pr.number)
+    now_reviewing(state_dir, branch=[args.base, (meta or {}).get("base_ref"), (meta or {}).get("head_ref")],
+                  person=[(meta or {}).get("author")], title=[(meta or {}).get("title")])
     state = rs.load_state(state_dir)
     last = rs.latest_round(state)
 
@@ -1043,6 +1066,7 @@ def cmd_prepare(args: argparse.Namespace) -> None:
     base_ref = args.base or (meta or {}).get("base_ref") or remembered or default_branch(repo, remote.name)
     if not base_ref:
         fail("無法判斷這個 PR 的目標分支。請加上 --base <分支名稱>。", notes=notes)
+    now_reviewing(state_dir, branch=[base_ref])  # 推測出來的也會寫進下面的錯誤訊息
     if not args.base and not meta:
         if remembered:
             notes.append(f"目標分支沿用這個 PR 上一次用的（{base_ref}）；不對的話請加 --base。")
@@ -1125,6 +1149,7 @@ def cmd_prepare(args: argparse.Namespace) -> None:
     entries = build_file_entries(repo, merge_base, head_sha)
     if not entries:
         fail(f"PR #{pr.number} 沒有任何檔案變更。", notes=notes)
+    now_reviewing(state_dir, file=[entry["path"] for entry in entries])
 
     signatures = {entry["path"]: entry["signature"] for entry in entries}
     previous = rs.find_round(state, round_no - 1)
@@ -3185,7 +3210,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def cmd_report(_args: argparse.Namespace) -> None:
     """頁面打不開時的回報連結（頁面上請用「回報 bug」：先看過會公開的內容）。只寫這台電腦上的回報編號，不連網。"""
-    emit(feedback.build_report(repo_paths=_feedback_repo_paths(), where="命令列"))
+    emit(feedback.build_report(context=_feedback_context(), where="命令列"))
 
 
 def main() -> int:
@@ -3204,10 +3229,8 @@ def main() -> int:
         import traceback
 
         detail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)[-6:])
-        feedback.record_error(detail, CURRENT_COMMAND or "命令列")
-        link = feedback.report_url_or_none(repo_paths=_feedback_repo_paths(), where=CURRENT_COMMAND or "命令列")
         emit({"ok": False, "error": f"pr-review 的程式出錯了：{exc.__class__.__name__}: {exc}", "cause": "crash",
-              **({"report_url": link, "report_note": feedback.FORM_TYPING_NOTE} if link else {})})
+              **_note_error(detail, link=True)})
         return 1
     return 0
 

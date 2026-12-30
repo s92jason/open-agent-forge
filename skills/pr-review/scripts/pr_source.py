@@ -23,6 +23,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+import pr_outcome as outcomes
+
 USER_AGENT = "forge-pr-review"
 
 _PR_PATH_RE = re.compile(
@@ -39,16 +41,19 @@ class PrMetadataError(Exception):
     """讀取 PR metadata 失敗（網路、權限或回應格式）。
 
     ``cause`` 是機器可讀的原因代碼（見 :func:`explain_http_error`）；``server_message`` 是伺服器在
-    錯誤回應裡附的說明（已截短並壓成單行，屬於外部資料）。
+    錯誤回應裡附的說明（已截短並壓成單行，屬於外部資料）。``outcome`` 只有寫入的請求要看：
+    確定沒有做（``not_sent``），還是送到了、不知道有沒有做（``unsure``，見 ``pr_outcome``）。
     """
 
     def __init__(
-        self, message: str, *, status: Optional[int] = None, cause: str = "", server_message: str = ""
+        self, message: str, *, status: Optional[int] = None, cause: str = "", server_message: str = "",
+        outcome: str = outcomes.NOT_SENT,
     ) -> None:
         super().__init__(message)
         self.status = status
         self.cause = cause
         self.server_message = server_message
+        self.outcome = outcome
 
 
 @dataclass
@@ -451,12 +456,14 @@ def _api_call(
             detail = f"HTTP {exc.code}：{text}"
             if message:
                 detail += f"。伺服器的說明：「{message}」"
-            raise PrMetadataError(detail, status=exc.code, cause=cause, server_message=message) from exc
+            raise PrMetadataError(
+                detail, status=exc.code, cause=cause, server_message=message, outcome=outcomes.after_failure(exc)
+            ) from exc
         finally:
             exc.close()
     except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
         # http.client 的 IncompleteRead、BadStatusLine 不是 OSError：回應讀到一半斷掉也算「沒有拿到回應」
-        raise PrMetadataError(f"連不上 {host}：{exc}", cause="unreachable") from exc
+        raise PrMetadataError(f"連不上 {host}：{exc}", cause="unreachable", outcome=outcomes.after_failure(exc)) from exc
 
     if payload is not None and not body.strip():
         return status, None  # 寫入成功但沒有內容（例如解決討論回的是 204、合併回的是空的 200）
@@ -465,7 +472,7 @@ def _api_call(
     except ValueError as exc:
         raise PrMetadataError(
             f"{host} 回應的不是 JSON（可能被 SSO 登入頁或 proxy 攔截，或這個網址不是 Gitea）",
-            status=200, cause="blocked",
+            status=status, cause="blocked", outcome=outcomes.UNSURE,
         ) from exc
 
 
@@ -606,8 +613,20 @@ def _repo_api(base_url: str, owner: str, repo: str) -> str:
     )
 
 
+def _listed(answer: Any) -> List[Any]:
+    """清單端點的回應。空的清單有的版本回 ``null``；其他不是清單的看不懂，不能當成「沒有」。"""
+    if answer is None or isinstance(answer, list):
+        return answer or []
+    raise PrMetadataError("回應的格式不是清單", cause="unexpected")
+
+
 def _paged(url: str, token: Optional[str], timeout: float, *, until_empty: bool = False) -> List[Dict[str, Any]]:
-    """讀完一個分頁的清單端點。
+    """讀一個分頁的清單端點；筆數多到超過上限時只有前面的（要知道有沒有讀完，用 :func:`_all_pages`）。"""
+    return _all_pages(url, token, timeout, until_empty=until_empty)[0]
+
+
+def _all_pages(url: str, token: Optional[str], timeout: float, *, until_empty: bool = False) -> Tuple[List[Dict[str, Any]], bool]:
+    """讀完一個分頁的清單端點，回傳（每一筆、有沒有讀完）。
 
     同一個 ``id`` 再出現就略過；一整頁都是讀過的（伺服器不理 ``page`` 參數）就停，不會重複讀到上限。
     ``until_empty``：讀到空頁為止，不因為一頁不到 ``limit`` 筆就停。review 清單要用它：伺服器可能把一頁的筆數
@@ -617,9 +636,9 @@ def _paged(url: str, token: Optional[str], timeout: float, *, until_empty: bool 
     seen: set = set()
     for page in range(1, _MAX_PAGES + 1):
         separator = "&" if "?" in url else "?"
-        chunk = _api_get(f"{url}{separator}limit={_PAGE_SIZE}&page={page}", token, timeout)
-        if not isinstance(chunk, list) or not chunk:
-            break
+        chunk = _listed(_api_get(f"{url}{separator}limit={_PAGE_SIZE}&page={page}", token, timeout))
+        if not chunk:
+            return items, True
         fresh = 0
         for item in chunk:
             if not isinstance(item, dict):
@@ -632,8 +651,8 @@ def _paged(url: str, token: Optional[str], timeout: float, *, until_empty: bool 
             items.append(item)
             fresh += 1
         if not fresh or (not until_empty and len(chunk) < _PAGE_SIZE):
-            break
-    return items
+            return items, True
+    return items, False
 
 
 def fetch_current_user(base_url: str, token: str, timeout: float = 15.0) -> str:
@@ -647,10 +666,10 @@ def fetch_current_user(base_url: str, token: str, timeout: float = 15.0) -> str:
 
 def fetch_reviews(
     base_url: str, owner: str, repo: str, number: int, token: Optional[str] = None, timeout: float = 15.0
-) -> Dict[str, List[Dict[str, Any]]]:
+) -> Dict[str, Any]:
     """讀取這個 PR 上既有的 review 與行內留言。
 
-    回傳 ``{"reviews": [...], "comments": [...]}``。留言的 ``line`` 是它留下當時的行號：
+    回傳 ``{"reviews": [...], "comments": [...], "complete": 有沒有整份讀完}``。留言的 ``line`` 是它留下當時的行號：
     Gitea 的 ``position`` 是新檔行號、``original_position`` 是舊檔行號（留在被刪除的行上）。
 
     - review 清單讀到空頁為止（見 :func:`_paged` 的 ``until_empty``）。
@@ -662,7 +681,8 @@ def fetch_reviews(
     reviews: List[Dict[str, Any]] = []
     comments: List[Dict[str, Any]] = []
     seen_comments: set = set()
-    for raw in _paged(root, token, timeout, until_empty=True):
+    listed_reviews, complete = _all_pages(root, token, timeout, until_empty=True)
+    for raw in listed_reviews:
         review_id = raw.get("id")
         user = (raw.get("user") or {}).get("login") or ""
         state = raw.get("state") or ""
@@ -683,8 +703,7 @@ def fetch_reviews(
         )
         if not raw.get("comments_count", 1):
             continue
-        listed = _api_get(f"{root}/{review_id}/comments", token, timeout)
-        for item in listed if isinstance(listed, list) else []:
+        for item in _listed(_api_get(f"{root}/{review_id}/comments", token, timeout)):
             if not isinstance(item, dict) or item.get("id") in seen_comments:
                 continue
             seen_comments.add(item.get("id"))
@@ -706,7 +725,7 @@ def fetch_reviews(
                     "url": item.get("html_url") or "",
                 }
             )
-    return {"reviews": reviews, "comments": comments}
+    return {"reviews": reviews, "comments": comments, "complete": complete}
 
 
 def list_open_pulls(
@@ -857,7 +876,7 @@ def create_review(
     }
     result = _api_request(f"{_repo_api(base_url, owner, repo)}/pulls/{int(number)}/reviews", token, timeout, payload)
     if not isinstance(result, dict) or "id" not in result:
-        raise PrMetadataError("送出後的回應不是預期的 review 格式", cause="unexpected")
+        raise PrMetadataError("送出後的回應不是預期的 review 格式", status=200, cause="unexpected", outcome=outcomes.UNSURE)
     return {"id": result["id"], "state": result.get("state") or event, "url": result.get("html_url") or ""}
 
 
@@ -867,6 +886,8 @@ def create_review(
 MERGE_STYLE_NAMES = tuple(style for style, _ in MERGE_STYLES)
 # 合併要在 Gitea 那邊建一個暫存的 clone、合併再推回去，大的 repo 要比較久
 MERGE_TIMEOUT = 120.0
+# 不知道有沒有合併時的說法（沒有收到回應、代理等不及、合併之後讀不到 PR）
+MERGE_UNKNOWN = "還確認不到有沒有合併，請稍後到 Gitea 查看"
 # 檢查（CI）的合併狀態：只分成頁面要顯示的三種加「有警告」；其他值（含沒有任何檢查）不顯示
 _CHECK_STATES = {
     "success": "success", "failure": "failure", "error": "failure",
@@ -974,9 +995,6 @@ def explain_merge_refusal(status: int, message: str, cause: str = "") -> Tuple[s
         return "not_found", "Gitea 找不到可以合併的 PR：可能已經關閉，或專案已經封存"
     if status == 422:
         return "rejected", "Gitea 不接受這次合併的內容"
-    if status in (502, 503, 504):
-        # 反向代理逾時或暫時連不上：這時 Gitea 可能還在合併，不能說成「沒有合併」
-        return "gateway", "還確認不到有沒有合併，請稍後到 Gitea 查看"
     return "server_error", "Gitea 回應錯誤，沒有完成合併"
 
 
@@ -997,8 +1015,9 @@ def merge_pull(
     ``head_commit_id`` 是使用者看過的那一版：作者之後推了新的 commit，Gitea 會回 409 而不合併。
     不送 ``force_merge``、``merge_when_checks_succeed``，也不自訂合併訊息，讓 Gitea 用它的預設訊息。
 
-    回傳 ``{"status", "cause", "plain", "server_message"}``，不因為被拒絕而丟出例外。``status`` 是 0 代表
-    請求送出後沒有拿到回應（逾時或連線中斷），這時 Gitea 可能已經合併了。**呼叫端不論結果如何，都要重讀一次 PR**，
+    回傳 ``{"status", "cause", "plain", "server_message"}``，不因為被拒絕而丟出例外。``cause`` 是 ``no_response``
+    （請求送出後沒有拿到回應，``status`` 是 0）或 ``gateway``（代理的錯誤）時，Gitea 可能已經合併了；
+    ``unreachable`` 是請求根本沒有送到。**呼叫端不論結果如何，都要重讀一次 PR**，
     以 ``merged`` 為準：1.19 在合併成功、但刪分支失敗時會回 403 或 404。
     """
     if style not in MERGE_STYLE_NAMES:
@@ -1008,8 +1027,12 @@ def merge_pull(
     try:
         status, _ = _api_call(url, token, timeout, payload)
     except PrMetadataError as exc:
+        if exc.outcome == outcomes.UNSURE and outcomes.still_working(exc.status):
+            # 沒有收到回應，或中間的代理等不及：Gitea 可能還在合併，不能說成「沒有合併」
+            return {"status": exc.status or 0, "cause": "gateway" if exc.status else "no_response",
+                    "plain": MERGE_UNKNOWN, "server_message": exc.server_message}
         if exc.status is None:
-            return {"status": 0, "cause": "no_response", "plain": "還確認不到有沒有合併，請稍後到 Gitea 查看", "server_message": ""}
+            return {"status": 0, "cause": "unreachable", "plain": "連不上 Gitea，沒有合併", "server_message": ""}
         cause, plain = explain_merge_refusal(exc.status, exc.server_message, exc.cause)
         return {"status": exc.status, "cause": cause, "plain": plain, "server_message": exc.server_message}
     # 201：新版的合併佇列收下了，輪到時才會合併
